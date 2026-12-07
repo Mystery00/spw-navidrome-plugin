@@ -8,11 +8,27 @@ public final class HostBindings {
     final HostReflection reflection;
     final Class<?> item, player, basePlayer, interceptor, source, controller, service;
     final Constructor<?> itemConstructor;
-    final Method location, currentItem, isPlaying, position, playerState, sourceItem, createStream;
+    final Method location,
+            itemId,
+            currentItem,
+            isPlaying,
+            position,
+            playerState,
+            sourceItem,
+            createStream;
+    final Field playbackSourceHolder;
     final Field playbackSource;
+    final NativePresentation.Bindings presentation;
+    final Field loadedJob, refreshedJob;
+    final Method jobCompleted, interceptStream, setQueue, prepare, play, stop, removeItems;
     final List<Holder> holders;
 
-    record Holder(Field holder, Field list) {}
+    record Holder(Field holder, Field nestedHolder, Field list) {
+        Object instance(Object player) throws IllegalAccessException {
+            Object outer = holder.get(player);
+            return nestedHolder == null ? outer : nestedHolder.get(outer);
+        }
+    }
 
     public static void verify(ClassLoader loader) throws Exception {
         new HostBindings(loader);
@@ -48,15 +64,18 @@ public final class HostBindings {
                         "probe-album",
                         "probe-album-artist",
                         "probe-path");
-        List<Method> paths = new ArrayList<>();
+        List<Method> paths = new ArrayList<>(), ids = new ArrayList<>();
         for (Method method : item.getDeclaredMethods())
             if (!Modifier.isStatic(method.getModifiers())
                     && method.getParameterCount() == 0
                     && method.getReturnType() == String.class) {
                 method.setAccessible(true);
-                if ("probe-path".equals(method.invoke(sample))) paths.add(method);
+                Object value = method.invoke(sample);
+                if ("probe-path".equals(value)) paths.add(method);
+                if ("probe-id".equals(value)) ids.add(method);
             }
         location = only(paths, "media path getter");
+        itemId = only(ids, "media identifier getter");
         currentItem =
                 HostReflection.uniqueMethod(
                         basePlayer,
@@ -72,24 +91,56 @@ public final class HostBindings {
         for (Object value : state.getEnumConstants()) states.add(((Enum<?>) value).name());
         if (!states.containsAll(List.of("Ready", "Ended", "Idle")))
             throw new ReflectiveOperationException("Unsupported player states");
-        isPlaying = playbackCallback(boolean.class);
+        // 歌词可由远程播放驱动，收听计时必须读取当前本机播放器。
+        boolean separateSources =
+                reflection.classFile(player).metadataStrings().contains("playbackSources");
+        isPlaying =
+                separateSources
+                        ? localPlayingGetter(reflection, basePlayer, state)
+                        : playbackCallback(boolean.class);
         position = playbackCallback(long.class);
         sourceItem =
                 HostReflection.uniqueMethod(
                         source,
                         m -> m.getParameterCount() == 0 && m.getReturnType() == item,
                         "source media getter");
-        Method sourceAccessor =
-                HostReflection.uniqueMethod(
-                        player,
-                        m ->
-                                Modifier.isStatic(m.getModifiers())
-                                        && Arrays.equals(
-                                                m.getParameterTypes(), new Class<?>[] {player})
-                                        && m.getReturnType() == source,
-                        "current source accessor");
+        Method sourceAccessor;
+        if (separateSources) {
+            Class<?> sources = reflection.type("com.xuncorp.pisces.BassPlaybackSources");
+            playbackSourceHolder = instanceField(player, sources);
+            // 两个易变字段分别表示当前和交叠曲目，仅 current 暴露公开 getter。
+            if (!reflection
+                    .classFile(sources)
+                    .metadataStrings()
+                    .containsAll(List.of("current", "getCurrent", "overlapping")))
+                throw new ReflectiveOperationException("Missing current playback source metadata");
+            sourceAccessor =
+                    HostReflection.uniqueMethod(
+                            sources,
+                            m ->
+                                    Modifier.isPublic(m.getModifiers())
+                                            && !Modifier.isStatic(m.getModifiers())
+                                            && m.getParameterCount() == 0
+                                            && m.getReturnType() == source,
+                            "current playback source getter");
+        } else {
+            playbackSourceHolder = null;
+            sourceAccessor =
+                    HostReflection.uniqueMethod(
+                            player,
+                            m ->
+                                    Modifier.isStatic(m.getModifiers())
+                                            && Arrays.equals(
+                                                    m.getParameterTypes(), new Class<?>[] {player})
+                                            && m.getReturnType() == source,
+                            "current source accessor");
+        }
         List<ClassFile.MemberRef> fields =
-                reflection.classFile(player).method(sourceAccessor).instructions().stream()
+                reflection
+                        .classFile(sourceAccessor.getDeclaringClass())
+                        .method(sourceAccessor)
+                        .instructions()
+                        .stream()
                         .filter(
                                 i ->
                                         i.opcode() == 180
@@ -100,23 +151,34 @@ public final class HostBindings {
                         .distinct()
                         .toList();
         playbackSource = reflection.referencedField(only(fields, "current source field"));
+        if (playbackSource.getDeclaringClass() != sourceAccessor.getDeclaringClass())
+            throw new ReflectiveOperationException("Unexpected current source owner");
+        if (separateSources && !Modifier.isVolatile(playbackSource.getModifiers()))
+            throw new ReflectiveOperationException("Current playback source is not volatile");
         Class<?> context = reflection.type("com.xuncorp.pisces.PlatformContext"),
                 continuation = reflection.type("kotlin.coroutines.Continuation");
-        HostReflection.uniqueMethod(
-                interceptor,
-                m ->
-                        Arrays.equals(
-                                        m.getParameterTypes(),
-                                        new Class<?>[] {
-                                            context,
-                                            item,
-                                            long.class,
-                                            long.class,
-                                            int.class,
-                                            continuation
-                                        })
-                                && m.getReturnType() == Object.class,
-                "stream interceptor");
+        interceptStream =
+                HostReflection.uniqueMethod(
+                        interceptor,
+                        m ->
+                                Modifier.isAbstract(m.getModifiers())
+                                        && Arrays.equals(
+                                                m.getParameterTypes(),
+                                                new Class<?>[] {
+                                                    context,
+                                                    item,
+                                                    long.class,
+                                                    long.class,
+                                                    int.class,
+                                                    continuation
+                                                })
+                                        && m.getReturnType() == Object.class,
+                        "stream interceptor");
+        for (Method method : interceptor.getMethods()) {
+            if (Modifier.isAbstract(method.getModifiers()) && !method.equals(interceptStream))
+                throw new ReflectiveOperationException(
+                        "Unsupported abstract stream interceptor operation");
+        }
         Class<?> range = reflection.type("com.xuncorp.voxzen.cast.HttpRangeBassStream"),
                 owner = reflection.type("com.xuncorp.voxzen.cast.HttpRangeStreamOwner");
         createStream =
@@ -137,48 +199,124 @@ public final class HostBindings {
                         || outer.getType().isPrimitive()
                         || outer.getType().getName().startsWith("java.")) continue;
                 for (Field nested : outer.getType().getDeclaredFields()) {
-                    if (Modifier.isStatic(nested.getModifiers())
-                            || nested.getType() != List.class
-                            || !(nested.getGenericType() instanceof ParameterizedType generic))
-                        continue;
-                    if (generic.getActualTypeArguments().length == 1
-                            && generic.getActualTypeArguments()[0] == interceptor) {
+                    if (isInterceptorList(nested)) {
                         outer.setAccessible(true);
                         nested.setAccessible(true);
-                        found.add(new Holder(outer, nested));
+                        found.add(new Holder(outer, null, nested));
                     }
                 }
             }
+        }
+        if (reflection
+                .classFile(player)
+                .metadataStrings()
+                .contains("Lcom/xuncorp/pisces/automix/AutomixController;")) {
+            Class<?> automix = reflection.type("com.xuncorp.pisces.automix.AutomixController");
+            Class<?> analyzer =
+                    reflection.type("com.xuncorp.pisces.morvanium.PiscesMorvaniumAnalyzer");
+            Field nested = instanceField(automix, analyzer);
+            Field list =
+                    HostReflection.uniqueField(
+                            analyzer, this::isInterceptorList, "analysis stream interceptors");
+            found.add(new Holder(instanceField(player, automix), nested, list));
         }
         if (found.size() != 3)
             throw new ReflectiveOperationException(
                     "Expected three stream interceptor owners, found " + found.size());
         holders = List.copyOf(found);
-        controller.getMethod("setPlaybackQueue", List.class, int.class);
-        for (String name : List.of("prepare", "play", "stop")) controller.getMethod(name);
-        controller.getMethod("removeMediaItems", Array.newInstance(item, 0).getClass());
-        for (String name :
-                List.of(
-                        "imageBitmapOwner",
-                        "imageBitmapOwnerLock",
-                        "lyricsEmitter",
-                        "onLoadedJob",
-                        "onCurrentMediaItemDataRefreshedJob")) service.getDeclaredField(name);
-        NativePresentation.verify(reflection, service);
+        setQueue = controller.getMethod("setPlaybackQueue", List.class, int.class);
+        prepare = controller.getMethod("prepare");
+        play = controller.getMethod("play");
+        stop = controller.getMethod("stop");
+        removeItems =
+                controller.getMethod("removeMediaItems", Array.newInstance(item, 0).getClass());
+        Class<?> job = reflection.type("kotlinx.coroutines.Job");
+        loadedJob = jobField("onLoadedJob", job);
+        refreshedJob = jobField("onCurrentMediaItemDataRefreshedJob", job);
+        jobCompleted = job.getMethod("isCompleted");
+        for (String name : List.of("imageBitmapOwner", "imageBitmapOwnerLock", "lyricsEmitter"))
+            service.getDeclaredField(name);
+        presentation = new NativePresentation.Bindings(reflection, service);
+    }
+
+    private static Field instanceField(Class<?> owner, Class<?> type)
+            throws ReflectiveOperationException {
+        return HostReflection.uniqueField(
+                owner,
+                f ->
+                        !Modifier.isStatic(f.getModifiers())
+                                && Modifier.isFinal(f.getModifiers())
+                                && f.getType() == type,
+                "holder for " + type.getName());
+    }
+
+    private Field jobField(String name, Class<?> job) throws ReflectiveOperationException {
+        return HostReflection.uniqueField(
+                service,
+                f ->
+                        f.getName().equals(name)
+                                && !Modifier.isStatic(f.getModifiers())
+                                && f.getType() == job,
+                name);
+    }
+
+    static Method localPlayingGetter(HostReflection reflection, Class<?> player, Class<?> state)
+            throws Exception {
+        ClassFile code = reflection.classFile(player);
+        if (!code.metadataStrings().containsAll(List.of("getIsPlaying", "lastReportedIsPlaying")))
+            throw new ReflectiveOperationException("Missing player activity metadata");
+        Method getter =
+                HostReflection.uniqueMethod(
+                        player,
+                        m ->
+                                Modifier.isPublic(m.getModifiers())
+                                        && Modifier.isAbstract(m.getModifiers())
+                                        && m.getParameterCount() == 0
+                                        && m.getReturnType() == boolean.class,
+                        "local player activity getter");
+        // 优化器可能裁掉其他抽象布尔方法。核实留下的 getter 确由原生状态回调采样和记录。
+        var playerRead = new ClassFile.MemberRef(code.name(), getter.getName(), "()Z");
+        var store =
+                new ClassFile.MemberRef("java/util/concurrent/atomic/AtomicBoolean", "set", "(Z)V");
+        HostReflection.uniqueMethod(
+                player,
+                m -> {
+                    if (Modifier.isStatic(m.getModifiers())
+                            || m.getReturnType() != void.class
+                            || !Arrays.equals(m.getParameterTypes(), new Class<?>[] {state}))
+                        return false;
+                    var calls = code.method(m).instructions();
+                    return calls.stream()
+                                    .anyMatch(
+                                            i -> i.opcode() == 182 && playerRead.equals(i.member()))
+                            && calls.stream()
+                                    .anyMatch(i -> i.opcode() == 182 && store.equals(i.member()));
+                },
+                "local activity state callback");
+        return getter;
+    }
+
+    private boolean isInterceptorList(Field field) {
+        return !Modifier.isStatic(field.getModifiers())
+                && field.getType() == List.class
+                && field.getGenericType() instanceof ParameterizedType generic
+                && Arrays.equals(generic.getActualTypeArguments(), new Type[] {interceptor});
     }
 
     private Method playbackCallback(Class<?> returns) throws Exception {
+        String semantic = returns == long.class ? "getPosition" : "getIsPlaying";
+        if (!reflection.classFile(service).metadataStrings().contains("lyricsEmitter")
+                || !reflection.classFile(basePlayer).metadataStrings().contains(semantic))
+            throw new ReflectiveOperationException("Missing playback callback metadata");
         Method lambda =
                 HostReflection.uniqueMethod(
                         service,
                         m ->
-                                m.getName().startsWith("lyricsEmitter$lambda$")
-                                        && Modifier.isStatic(m.getModifiers())
+                                Modifier.isStatic(m.getModifiers())
                                         && m.getReturnType() == returns
                                         && Arrays.equals(
                                                 m.getParameterTypes(), new Class<?>[] {service}),
                         "lyrics playback callback");
-        String descriptor = "()" + returns.descriptorString();
         List<ClassFile.MemberRef> calls =
                 reflection.classFile(service).method(lambda).instructions().stream()
                         .filter(
@@ -192,11 +330,13 @@ public final class HostBindings {
                                                                 basePlayer
                                                                         .getName()
                                                                         .replace('.', '/'))
-                                                && i.member().descriptor().equals(descriptor))
+                                                && i.member()
+                                                        .descriptor()
+                                                        .equals("()" + returns.descriptorString()))
                         .map(ClassFile.Instruction::member)
                         .distinct()
                         .toList();
-        return reflection.referencedMethod(only(calls, "playback callback target"));
+        return reflection.referencedMethod(only(calls, "local playback callback target"));
     }
 
     static <T> T only(List<T> matches, String label) throws ReflectiveOperationException {

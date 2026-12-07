@@ -22,12 +22,13 @@ public final class ReflectiveHost implements HostAdapter {
 
     /** 原生对象可能自定义 equals；加载代次必须比较引用身份。 */
     private static final class Revision {
-        final Object item, loaded, refreshed;
+        final Object item, loaded, refreshed, lyricsJob;
 
-        Revision(Object item, Object loaded, Object refreshed) {
+        Revision(Object item, Object loaded, Object refreshed, Object lyricsJob) {
             this.item = item;
             this.loaded = loaded;
             this.refreshed = refreshed;
+            this.lyricsJob = lyricsJob;
         }
 
         @Override
@@ -35,22 +36,27 @@ public final class ReflectiveHost implements HostAdapter {
             return other instanceof Revision r
                     && item == r.item
                     && loaded == r.loaded
-                    && refreshed == r.refreshed;
+                    && refreshed == r.refreshed
+                    && lyricsJob == r.lyricsJob;
         }
 
         @Override
         public int hashCode() {
             return System.identityHashCode(item)
                     ^ System.identityHashCode(loaded)
-                    ^ System.identityHashCode(refreshed);
+                    ^ System.identityHashCode(refreshed)
+                    ^ System.identityHashCode(lyricsJob);
         }
     }
 
     private Class<?> itemType, interceptorType;
     private Constructor<?> itemConstructor;
-    private Method location, currentItem, create, box;
+    private Method location, itemId, currentItem, create, box;
     private Method isPlaying, positionMs, playerState, sourceItem;
     private Field playbackSource;
+    private Object sourceHolder;
+    private NativePresentation.LyricsLoad lyricsLoad;
+    private HostBindings bindings;
     private Object rangeFactory, owner;
     private volatile LoopbackServer streams;
     private volatile boolean closed;
@@ -70,10 +76,13 @@ public final class ReflectiveHost implements HostAdapter {
 
     @Override
     public void check() throws Exception {
+        if (controller != null) return;
         HostBindings bindings = new HostBindings(loader);
         itemType = bindings.item;
         itemConstructor = bindings.itemConstructor;
         location = bindings.location;
+        itemId = bindings.itemId;
+        lyricsLoad = bindings.presentation.load;
         interceptorType = bindings.interceptor;
         Class<?> ctrl = bindings.controller;
         Class<?> range = bindings.createStream.getDeclaringClass();
@@ -83,7 +92,7 @@ public final class ReflectiveHost implements HostAdapter {
         rangeFactory = range.getField("INSTANCE").get(null);
         owner = ownerType.getField("MusicVideo").get(null);
         box = type("kotlin.Result").getMethod("box-impl", Object.class);
-        controller = ctrl.getField("INSTANCE").get(null);
+        Object activeController = ctrl.getField("INSTANCE").get(null);
         Field serviceField = ctrl.getDeclaredField("service");
         serviceField.setAccessible(true);
         service = serviceField.get(null);
@@ -95,23 +104,24 @@ public final class ReflectiveHost implements HostAdapter {
         positionMs = bindings.position;
         playerState = bindings.playerState;
         playbackSource = bindings.playbackSource;
+        sourceHolder =
+                bindings.playbackSourceHolder == null
+                        ? player
+                        : bindings.playbackSourceHolder.get(player);
+        if (sourceHolder == null) throw new IllegalStateException("Missing current source holder");
         sourceItem = bindings.sourceItem;
         slots.clear();
         for (var holder : bindings.holders) {
-            Object instance = holder.holder().get(player);
+            Object instance = holder.instance(player);
             if (instance == null
                     || !(holder.list().get(instance) instanceof List<?> list)
                     || list.stream().anyMatch(x -> !interceptorType.isInstance(x)))
                 throw new IllegalStateException("Unsupported stream interceptor list");
             slots.add(new Slot(instance, holder.list()));
         }
+        this.bindings = bindings;
+        controller = activeController;
         System.out.println("[SPW Navidrome] Dynamic host capabilities verified: " + version);
-    }
-
-    private static Object field(Object o, String name) throws Exception {
-        Field f = o.getClass().getDeclaredField(name);
-        f.setAccessible(true);
-        return f.get(o);
     }
 
     @Override
@@ -123,25 +133,7 @@ public final class ReflectiveHost implements HostAdapter {
         if (controller == null) check();
         streams = server;
         if (proxy == null) {
-            proxy =
-                    Proxy.newProxyInstance(
-                            interceptorType.getClassLoader(),
-                            new Class<?>[] {interceptorType},
-                            (p, m, args) -> {
-                                if (m.getDeclaringClass() == Object.class)
-                                    return switch (m.getName()) {
-                                        case "equals" -> p == args[0];
-                                        case "hashCode" -> System.identityHashCode(p);
-                                        default -> "spw-navidrome-interceptor";
-                                    };
-                                if (closed || args == null || args.length != 6) return null;
-                                String url = (String) location.invoke(args[1]);
-                                LoopbackServer active = streams;
-                                if (active == null || !active.owns(url)) return null;
-                                if (((Long) args[2]) != 0L || ((Long) args[3]) != 0L) return null;
-                                Object result = create.invoke(rangeFactory, url, args[4], owner);
-                                return box.invoke(null, result);
-                            });
+            proxy = streamInterceptor(bindings);
             try {
                 for (Slot s : slots) {
                     List<Object> copy = new CopyOnWriteArrayList<>((List<?>) s.field.get(s.holder));
@@ -163,19 +155,40 @@ public final class ReflectiveHost implements HostAdapter {
                             song.album(),
                             song.artist(),
                             server.url(song.id())));
-        controller
-                .getClass()
-                .getMethod("setPlaybackQueue", List.class, int.class)
-                .invoke(controller, items, index);
+        bindings.setQueue.invoke(controller, items, index);
         ownedItems.clear();
         ownedItems.addAll(items);
-        controller.getClass().getMethod("prepare").invoke(controller);
-        controller.getClass().getMethod("play").invoke(controller);
+        bindings.prepare.invoke(controller);
+        bindings.play.invoke(controller);
         System.out.println(
                 "[SPW Navidrome] Native queue submitted: count="
                         + items.size()
                         + ", index="
                         + index);
+    }
+
+    Object streamInterceptor(HostBindings bindings) {
+        return Proxy.newProxyInstance(
+                bindings.interceptor.getClassLoader(),
+                new Class<?>[] {bindings.interceptor},
+                (p, m, args) -> {
+                    if (m.getDeclaringClass() == Object.class)
+                        return switch (m.getName()) {
+                            case "equals" -> p == args[0];
+                            case "hashCode" -> System.identityHashCode(p);
+                            default -> "spw-navidrome-interceptor";
+                        };
+                    if (m.isDefault()) return InvocationHandler.invokeDefault(p, m, args);
+                    if (!m.equals(bindings.interceptStream))
+                        throw new UnsupportedOperationException(m.toString());
+                    LoopbackServer active = streams;
+                    if (closed || active == null) return null;
+                    String url = (String) bindings.location.invoke(args[1]);
+                    if (!active.owns(url)) return null;
+                    if (((Long) args[2]) != 0L || ((Long) args[3]) != 0L) return null;
+                    Object result = create.invoke(rangeFactory, url, args[4], owner);
+                    return box.invoke(null, result);
+                });
     }
 
     private void removeProxy() throws Exception {
@@ -201,37 +214,40 @@ public final class ReflectiveHost implements HostAdapter {
         String url = (String) location.invoke(item);
         if (!streams.owns(url)) return null;
         // 等宿主本轮封面/歌词加载结束，避免随后被默认空值覆盖。
-        Class<?> jobType = type("kotlinx.coroutines.Job");
-        for (String name : new String[] {"onLoadedJob", "onCurrentMediaItemDataRefreshedJob"}) {
-            Object job = field(service, name);
-            if (job != null && !(Boolean) jobType.getMethod("isCompleted").invoke(job)) return null;
-        }
-        return url;
+        if (!completed(bindings.loadedJob) || !completed(bindings.refreshedJob)) return null;
+        return lyricsLoad == null || lyricsLoad.ready(service, item) ? url : null;
+    }
+
+    private boolean completed(Field field) throws Exception {
+        Object job = field.get(service);
+        return job == null || (boolean) bindings.jobCompleted.invoke(job);
     }
 
     @Override
     public PlaybackSnapshot playbackSnapshot() throws Exception {
-        if (closed || player == null || playbackSource == null) return null;
+        if (closed || controller == null) return null;
         Object item = currentItem.invoke(player);
-        Object source = playbackSource.get(player);
+        Object source = playbackSource.get(sourceHolder);
         if (item == null || source == null || sourceItem.invoke(source) != item) return null;
         String url = (String) location.invoke(item);
         boolean playing = (boolean) isPlaying.invoke(player);
         long position = (long) positionMs.invoke(player);
         String state = ((Enum<?>) playerState.invoke(player)).name();
-        if (item != currentItem.invoke(player) || source != playbackSource.get(player)) return null;
+        if (item != currentItem.invoke(player) || source != playbackSource.get(sourceHolder))
+            return null;
         if (state.equals("Ended") || state.equals("Idle")) return null;
         return new PlaybackSnapshot(url, source, playing && state.equals("Ready"), position);
     }
 
     @Override
     public Object metadataRevision() throws Exception {
-        return service == null
+        return controller == null
                 ? null
                 : new Revision(
                         currentItem.invoke(player),
-                        field(service, "onLoadedJob"),
-                        field(service, "onCurrentMediaItemDataRefreshedJob"));
+                        bindings.loadedJob.get(service),
+                        bindings.refreshedJob.get(service),
+                        lyricsLoad == null ? null : lyricsLoad.job(service));
     }
 
     @Override
@@ -252,7 +268,8 @@ public final class ReflectiveHost implements HostAdapter {
             if (applied && url.equals(pendingLocation) && Objects.equals(revision, pendingRevision))
                 return true;
         }
-        if (presentation == null) presentation = new NativePresentation(loader, service);
+        if (presentation == null)
+            presentation = new NativePresentation(loader, service, bindings.presentation);
         long generation = metadataEpoch.get();
         NativePresentation target = presentation;
         NativePresentation.Prepared prepared = target.prepare(cover, lyrics);
@@ -270,7 +287,10 @@ public final class ReflectiveHost implements HostAdapter {
                             try {
                                 synchronized (metadataCommitLock) {
                                     if (!valid.check()) return false;
-                                    return target.publish(prepared, valid);
+                                    return target.publish(
+                                            prepared,
+                                            (String) itemId.invoke(((Revision) revision).item),
+                                            valid);
                                 }
                             } finally {
                                 prepared.close();
@@ -319,16 +339,13 @@ public final class ReflectiveHost implements HostAdapter {
             if (controller != null && streams != null) {
                 Object current = currentItem.invoke(player);
                 if (current != null && streams.owns((String) location.invoke(current)))
-                    controller.getClass().getMethod("stop").invoke(controller);
+                    bindings.stop.invoke(controller);
                 // 仅删除本插件提交的条目，不清空宿主或其它模组队列。
                 if (!ownedItems.isEmpty()) {
                     Object array = Array.newInstance(itemType, ownedItems.size());
                     for (int i = 0; i < ownedItems.size(); i++)
                         Array.set(array, i, ownedItems.get(i));
-                    controller
-                            .getClass()
-                            .getMethod("removeMediaItems", array.getClass())
-                            .invoke(controller, array);
+                    bindings.removeItems.invoke(controller, array);
                 }
             }
         } finally {

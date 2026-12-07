@@ -18,6 +18,21 @@ public final class MetadataRenamingTest {
                         new java.net.URL[] {fixture.toUri().toURL()},
                         MetadataRenamingTest.class.getClassLoader())) {
             var reflection = new HostReflection(loader, List.of(fixture));
+            Class<?> player = reflection.type(PACKAGE + "LocalPlayer");
+            Class<?> activityState = reflection.type(PACKAGE + "ActivityState");
+            var playing = HostBindings.localPlayingGetter(reflection, player, activityState);
+            check(!playing.getName().equals("getIsPlaying"), "Player getter JVM name was renamed");
+            for (String unsupported :
+                    List.of("MissingActivity", "AmbiguousActivity", "UnrelatedActivity")) {
+                Class<?> type = reflection.type(PACKAGE + unsupported);
+                try {
+                    HostBindings.localPlayingGetter(reflection, type, activityState);
+                    throw new AssertionError(
+                            "Unsupported player activity was accepted: " + unsupported);
+                } catch (ReflectiveOperationException expected) {
+                    // 缺少语义或结构候选不唯一时必须拒绝。
+                }
+            }
             Class<?> colors = reflection.type(PACKAGE + "MetadataColors");
             check(!colors.getName().equals(PACKAGE + "MetadataColors"), "JVM class was renamed");
             check(

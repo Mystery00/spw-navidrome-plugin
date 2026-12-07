@@ -2,6 +2,57 @@ package vip.mystery0.spw.navidrome.host;
 
 /** 验证解析依据结构，遇到歧义时拒绝选择。 */
 public final class HostReflectionTest {
+    static final class CoverMonitor {
+        Object image;
+        String source;
+    }
+
+    static final class OldCoverApi {
+        static void a(CoverMonitor monitor, Object image) {
+            monitor.image = image;
+        }
+    }
+
+    static final class TaggedCoverApi {
+        static void b(CoverMonitor monitor, Object image, String source) {
+            monitor.image = image;
+            monitor.source = source;
+        }
+    }
+
+    static final class AmbiguousCoverApi {
+        static void a(CoverMonitor monitor, Object image) {}
+
+        static void b(CoverMonitor monitor, Object image, String source) {}
+    }
+
+    private static void coverEvents() throws Exception {
+        CoverMonitor monitor = new CoverMonitor();
+        Object image = new Object();
+        var old =
+                NativePresentation.CoverUpdate.resolve(
+                        OldCoverApi.class, CoverMonitor.class, Object.class);
+        old.publish(monitor, image, "first");
+        if (monitor.image != image) throw new AssertionError("Legacy cover was not published");
+        var tagged =
+                NativePresentation.CoverUpdate.resolve(
+                        TaggedCoverApi.class, CoverMonitor.class, Object.class);
+        tagged.publish(monitor, image, "second");
+        if (monitor.image != image || !"second".equals(monitor.source)) {
+            throw new AssertionError("Cover must carry its native media ID");
+        }
+        tagged.publish(monitor, null, "second");
+        if (monitor.image != null || !"second".equals(monitor.source)) {
+            throw new AssertionError("Cover withdrawal must retain its native media ID");
+        }
+        try {
+            NativePresentation.CoverUpdate.resolve(
+                    AmbiguousCoverApi.class, CoverMonitor.class, Object.class);
+            throw new AssertionError("Ambiguous cover API accepted");
+        } catch (ReflectiveOperationException expected) {
+        }
+    }
+
     static final class Renamed {
         private final String a;
 
@@ -106,6 +157,7 @@ public final class HostReflectionTest {
     }
 
     public static void run() throws Exception {
+        coverEvents();
         fullDescriptor();
         var file = ClassFile.read(Renamed.class);
         var getter =

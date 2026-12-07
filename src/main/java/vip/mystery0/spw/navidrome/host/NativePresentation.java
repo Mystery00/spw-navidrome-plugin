@@ -1,6 +1,8 @@
 package vip.mystery0.spw.navidrome.host;
 
 import java.lang.reflect.*;
+import java.util.Arrays;
+import java.util.List;
 
 /** 动态解析封面所有权与歌词发射器；仅由串行宿主线程调用。 */
 final class NativePresentation {
@@ -13,16 +15,138 @@ final class NativePresentation {
     private final Object service, monitor, cache, lock;
     private final Field imageOwner;
     private final Class<?> ownerType, monitorType;
-    private final Method sourceChanged, updateImage;
+    private final Method sourceChanged;
+    private final CoverUpdate updateImage;
+    private final LyricsLoad lyricsLoad;
+    private final Object lyricsLock, lyricsState;
+    private final Method stateValue;
     private Object ours, ourDocument;
+    private String ourSourceId;
     private final LyricsBindings lyrics;
     private final Field emitterField;
+
+    /** 1.20 的封面事件携带宿主媒体 ID；旧宿主只接收图片。 */
+    static record CoverUpdate(Method method, boolean tagged) {
+        static CoverUpdate resolve(Class<?> api, Class<?> monitor, Class<?> owner)
+                throws ReflectiveOperationException {
+            Method method =
+                    HostReflection.uniqueMethod(
+                            api,
+                            m ->
+                                    Modifier.isStatic(m.getModifiers())
+                                            && m.getReturnType() == void.class
+                                            && (Arrays.equals(
+                                                            m.getParameterTypes(),
+                                                            new Class<?>[] {monitor, owner})
+                                                    || Arrays.equals(
+                                                            m.getParameterTypes(),
+                                                            new Class<?>[] {
+                                                                monitor, owner, String.class
+                                                            })),
+                            "cover update");
+            return new CoverUpdate(method, method.getParameterCount() == 3);
+        }
+
+        void publish(Object monitor, Object image, String sourceId) throws Exception {
+            if (tagged) {
+                method.invoke(null, monitor, image, sourceId);
+            } else {
+                method.invoke(null, monitor, image);
+            }
+        }
+    }
+
+    /** 1.20 独立歌词加载器；与宿主共用其锁、回调和当前曲目的加载任务。 */
+    static final class LyricsLoad {
+        private final Field loader, lock, item, job, apply, content;
+        private final Method completed, invoke;
+
+        static LyricsLoad resolve(HostReflection reflection, Class<?> service) throws Exception {
+            Class<?> content;
+            try {
+                content = reflection.type("com.xuncorp.voxzen.service.PlaybackLyricsContent");
+            } catch (ClassNotFoundException oldHost) {
+                return null;
+            }
+            return new LyricsLoad(reflection, service, content);
+        }
+
+        private LyricsLoad(HostReflection reflection, Class<?> service, Class<?> contentType)
+                throws Exception {
+            if (!reflection
+                    .constructorParameterNames(contentType, 2)
+                    .equals(List.of("sourceId", "document"))) {
+                throw new ReflectiveOperationException("Unsupported lyrics content identity");
+            }
+            Class<?> type = reflection.type("com.xuncorp.voxzen.service.PlaybackLyricsLoader");
+            Class<?> jobType = reflection.type("kotlinx.coroutines.Job");
+            Class<?> function = reflection.type("kotlin.jvm.functions.Function2");
+            Class<?> state = reflection.type("kotlinx.coroutines.flow.StateFlow");
+            loader = instanceField(service, type);
+            lock = instanceField(type, Object.class);
+            job = instanceField(type, jobType);
+            item = instanceField(type, reflection.type("com.xuncorp.pisces.PiscesMediaItem"));
+            apply =
+                    genericField(
+                            type,
+                            function,
+                            String.class,
+                            reflection.type("com.xuncorp.spc.lyrics.LyricsDocument"),
+                            reflection.type("kotlin.Unit"));
+            content = genericField(service, state, contentType);
+            completed = jobType.getMethod("isCompleted");
+            invoke = function.getMethod("invoke", Object.class, Object.class);
+        }
+
+        private static Field instanceField(Class<?> owner, Class<?> type)
+                throws ReflectiveOperationException {
+            return HostReflection.uniqueField(
+                    owner,
+                    f -> !Modifier.isStatic(f.getModifiers()) && f.getType() == type,
+                    "lyrics loader " + type.getSimpleName());
+        }
+
+        private static Field genericField(Class<?> owner, Class<?> type, Class<?>... arguments)
+                throws ReflectiveOperationException {
+            return HostReflection.uniqueField(
+                    owner,
+                    f ->
+                            !Modifier.isStatic(f.getModifiers())
+                                    && f.getType() == type
+                                    && f.getGenericType() instanceof ParameterizedType generic
+                                    && Arrays.equals(generic.getActualTypeArguments(), arguments),
+                    "lyrics " + type.getSimpleName());
+        }
+
+        Object job(Object service) throws Exception {
+            Object instance = loader.get(service);
+            synchronized (lock.get(instance)) {
+                return job.get(instance);
+            }
+        }
+
+        boolean ready(Object service, Object expectedItem) throws Exception {
+            Object instance = loader.get(service);
+            synchronized (lock.get(instance)) {
+                Object pending = job.get(instance);
+                return expectedItem != null
+                        && item.get(instance) == expectedItem
+                        && pending != null
+                        && (boolean) completed.invoke(pending);
+            }
+        }
+
+        void publish(Object service, String sourceId, Object document) throws Exception {
+            invoke.invoke(apply.get(loader.get(service)), sourceId, document);
+        }
+    }
 
     private static final class LyricsBindings {
         final Class<?> document;
         final Method empty, parse, stop, set, refresh, update;
 
-        LyricsBindings(HostReflection reflection, Class<?> service) throws Exception {
+        LyricsBindings(HostReflection reflection, Class<?> service, boolean tagged)
+                throws Exception {
             document = reflection.type("com.xuncorp.spc.lyrics.LyricsDocument");
             empty =
                     HostReflection.uniqueMethod(
@@ -43,6 +167,11 @@ final class NativePresentation {
                                                     new Class<?>[] {String.class})
                                             && m.getReturnType() == document,
                             "lyrics parser");
+            if (tagged) {
+                // 新宿主回调统一更新内容流、播放监视器与歌词发射器。
+                stop = set = refresh = update = null;
+                return;
+            }
             Class<?> emitter = service.getDeclaredField("lyricsEmitter").getType();
             set =
                     HostReflection.uniqueMethod(
@@ -103,19 +232,52 @@ final class NativePresentation {
         }
     }
 
-    static void verify(HostReflection reflection, Class<?> service) throws Exception {
-        new LyricsBindings(reflection, service);
-        Class<?> owner = reflection.type("com.xuncorp.voxzen.image.RefCountedImageBitmap");
-        owner.getConstructor(reflection.type("org.jetbrains.skia.Bitmap"));
-        reflection
-                .type("com.xuncorp.voxzen.util.ImageBitmapUtil")
-                .getMethod("decodeToExactSize", byte[].class, int.class, int.class, boolean.class);
-        reflection
-                .type("com.xuncorp.voxzen.service.PlaybackMonitorKt")
-                .getMethod(
-                        "updateImageBitmap",
-                        reflection.type("com.xuncorp.voxzen.service.PlaybackMonitor"),
-                        owner);
+    static final class Bindings {
+        final LyricsLoad load;
+        final CoverUpdate cover;
+        final LyricsBindings lyrics;
+        final Class<?> owner, monitor;
+        final Constructor<?> wrapBitmap;
+        final Method decode, asBitmap;
+        final Field decoder;
+
+        Bindings(HostReflection reflection, Class<?> service) throws Exception {
+            owner = reflection.type("com.xuncorp.voxzen.image.RefCountedImageBitmap");
+            monitor = reflection.type("com.xuncorp.voxzen.service.PlaybackMonitor");
+            cover =
+                    CoverUpdate.resolve(
+                            reflection.type("com.xuncorp.voxzen.service.PlaybackMonitorKt"),
+                            monitor,
+                            owner);
+            load = LyricsLoad.resolve(reflection, service);
+            if (cover.tagged() != (load != null)) {
+                throw new ReflectiveOperationException(
+                        "Inconsistent source-tagged metadata capabilities");
+            }
+            if (cover.tagged()) {
+                Class<?> content =
+                        reflection.type("com.xuncorp.voxzen.service.PlaybackCoverContent");
+                content.getConstructor(String.class, owner);
+                if (!reflection
+                        .constructorParameterNames(content, 2)
+                        .equals(List.of("sourceId", "bitmap"))) {
+                    throw new ReflectiveOperationException("Unsupported cover content identity");
+                }
+            }
+            lyrics = new LyricsBindings(reflection, service, load != null);
+            wrapBitmap = owner.getConstructor(reflection.type("org.jetbrains.skia.Bitmap"));
+            Class<?> util = reflection.type("com.xuncorp.voxzen.util.ImageBitmapUtil");
+            decoder = util.getField("INSTANCE");
+            decode =
+                    util.getMethod(
+                            "decodeToExactSize", byte[].class, int.class, int.class, boolean.class);
+            asBitmap =
+                    reflection
+                            .type("androidx.compose.ui.graphics.SkiaImageAsset_skikoKt")
+                            .getMethod(
+                                    "asSkiaBitmap",
+                                    reflection.type("androidx.compose.ui.graphics.ImageBitmap"));
+        }
     }
 
     final class Prepared implements AutoCloseable {
@@ -135,24 +297,31 @@ final class NativePresentation {
         }
     }
 
-    NativePresentation(ClassLoader loader, Object service) throws Exception {
+    private final Bindings bindings;
+
+    NativePresentation(ClassLoader loader, Object service, Bindings bindings) throws Exception {
         this.loader = loader;
         this.service = service;
-        lyrics =
-                new LyricsBindings(
-                        new HostReflection(loader, service.getClass()), service.getClass());
-        emitterField = field("lyricsEmitter");
-        ownerType = type("com.xuncorp.voxzen.image.RefCountedImageBitmap");
-        monitorType = type("com.xuncorp.voxzen.service.PlaybackMonitor");
+        this.bindings = bindings;
+        lyrics = bindings.lyrics;
+        lyricsLoad = bindings.load;
+        emitterField = lyricsLoad == null ? field("lyricsEmitter") : null;
+        ownerType = bindings.owner;
+        monitorType = bindings.monitor;
         monitor = monitorType.getField("INSTANCE").get(null);
         cache =
                 type("com.xuncorp.voxzen.image.ScaledImageBitmapCacheKt")
                         .getMethod("getSharedScaledImageBitmapCache")
                         .invoke(null);
         sourceChanged = cache.getClass().getMethod("onSourceChanged", ownerType);
-        updateImage =
-                type("com.xuncorp.voxzen.service.PlaybackMonitorKt")
-                        .getMethod("updateImageBitmap", monitorType, ownerType);
+        updateImage = bindings.cover;
+        lyricsLock =
+                lyricsLoad == null ? this : lyricsLoad.lock.get(lyricsLoad.loader.get(service));
+        lyricsState =
+                lyricsLoad == null
+                        ? monitorType.getMethod("getLyricsDocument").invoke(monitor)
+                        : lyricsLoad.content.get(service);
+        stateValue = type("kotlinx.coroutines.flow.StateFlow").getMethod("getValue");
         imageOwner = field("imageBitmapOwner");
         lock = field("imageBitmapOwnerLock").get(service);
     }
@@ -170,26 +339,10 @@ final class NativePresentation {
     Prepared prepare(byte[] cover, String lyrics) throws Exception {
         Object owner = null;
         if (cover != null) {
-            Class<?> util = type("com.xuncorp.voxzen.util.ImageBitmapUtil");
             Object image =
-                    util.getMethod(
-                                    "decodeToExactSize",
-                                    byte[].class,
-                                    int.class,
-                                    int.class,
-                                    boolean.class)
-                            .invoke(util.getField("INSTANCE").get(null), cover, 1024, 1024, false);
+                    bindings.decode.invoke(bindings.decoder.get(null), cover, 1024, 1024, false);
             if (image != null) {
-                Object bitmap =
-                        type("androidx.compose.ui.graphics.SkiaImageAsset_skikoKt")
-                                .getMethod(
-                                        "asSkiaBitmap",
-                                        type("androidx.compose.ui.graphics.ImageBitmap"))
-                                .invoke(null, image);
-                owner =
-                        ownerType
-                                .getConstructor(type("org.jetbrains.skia.Bitmap"))
-                                .newInstance(bitmap);
+                owner = bindings.wrapBitmap.newInstance(bindings.asBitmap.invoke(null, image));
             }
         }
         try {
@@ -204,7 +357,7 @@ final class NativePresentation {
         }
     }
 
-    boolean publish(Prepared prepared, Current current) throws Exception {
+    boolean publish(Prepared prepared, String sourceId, Current current) throws Exception {
         try {
             synchronized (lock) {
                 if (!current.check()) return false;
@@ -213,12 +366,21 @@ final class NativePresentation {
                 ours = prepared.owner;
                 prepared.owner = null;
                 sourceChanged.invoke(cache, ours);
-                updateImage.invoke(null, monitor, ours);
+                ourSourceId = sourceId;
+                updateImage.publish(monitor, ours, sourceId);
                 if (previous != null && previous != ours) ((AutoCloseable) previous).close();
             }
-            if (!current.check()) return false;
-            applyLyrics(prepared.document);
-            ourDocument = prepared.document;
+            synchronized (lyricsLock) {
+                if (!current.check()) return false;
+                Object previous = stateValue.invoke(lyricsState);
+                applyLyrics(sourceId, prepared.document);
+                Object applied = stateValue.invoke(lyricsState);
+                if (applied != previous) {
+                    ourDocument = applied;
+                } else if (applied != ourDocument) {
+                    ourDocument = null;
+                }
+            }
             System.out.println("[SPW Navidrome] Native metadata applied: cover=" + (ours != null));
             return true;
         } finally {
@@ -226,7 +388,11 @@ final class NativePresentation {
         }
     }
 
-    private void applyLyrics(Object parsed) throws Exception {
+    private void applyLyrics(String sourceId, Object parsed) throws Exception {
+        if (lyricsLoad != null) {
+            lyricsLoad.publish(service, sourceId, parsed);
+            return;
+        }
         Object emitter = emitterField.get(service);
         lyrics.stop.invoke(emitter);
         lyrics.update.invoke(monitor, parsed);
@@ -239,15 +405,16 @@ final class NativePresentation {
             if (ours != null && imageOwner.get(service) == ours) {
                 imageOwner.set(service, null);
                 sourceChanged.invoke(cache, new Object[] {null});
-                updateImage.invoke(null, monitor, null);
+                updateImage.publish(monitor, null, ourSourceId);
                 ((AutoCloseable) ours).close();
             }
             ours = null;
         }
-        Object flow = monitorType.getMethod("getLyricsDocument").invoke(monitor);
-        Object current =
-                type("kotlinx.coroutines.flow.StateFlow").getMethod("getValue").invoke(flow);
-        if (ourDocument != null && current == ourDocument) applyLyrics(lyrics.empty.invoke(null));
-        ourDocument = null;
+        synchronized (lyricsLock) {
+            if (ourDocument != null && stateValue.invoke(lyricsState) == ourDocument) {
+                applyLyrics(null, lyrics.empty.invoke(null));
+            }
+            ourDocument = null;
+        }
     }
 }

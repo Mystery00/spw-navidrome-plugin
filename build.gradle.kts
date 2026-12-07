@@ -120,9 +120,13 @@ tasks.register<JavaExec>("hostUiResolverTest") {
 
 tasks.register<JavaExec>("hostUiAbiTest") {
     dependsOn("testClasses")
-    classpath = sourceSets.test.get().runtimeClasspath
+    // 只加载指定宿主的 Compose、Kotlin 和 Workshop API，避免编译依赖遮蔽真实签名。
+    classpath = sourceSets.test.get().output + sourceSets.main.get().output
     mainClass.set("vip.mystery0.spw.navidrome.ui.HostUiAbiTest")
-    providers.gradleProperty("spwHostJar").orNull?.let { args(it) }
+    providers.gradleProperty("spwHostJar").orNull?.let {
+        classpath += files(it)
+        args(it)
+    }
     enableAssertions = true
     jvmArgs("--enable-native-access=ALL-UNNAMED")
 }

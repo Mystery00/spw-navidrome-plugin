@@ -22,7 +22,7 @@ python tools/build.py --standalone --jdk 'C:\Java\jdk-25'
 .\build.ps1 -HostHome 'C:\Program Files (x86)\Steam\steamapps\common\Salt Player for Windows' -JdkHome 'C:\Java\jdk-25'
 ```
 
-也可通过 `SPW_HOME` 和 `JAVA_HOME` 指定路径。构建器提取宿主 API 作为编译输入，并检查动态播放绑定、主题、配置页面与侧栏挂载点；抽取物保留在被 Git 忽略的目录内，不得随源码分发。
+也可通过 `SPW_HOME` 和 `JAVA_HOME` 指定路径。构建器提取宿主 API 作为编译输入，并检查动态播放绑定、主题、配置页面与侧栏挂载点；抽取物保留在被 Git 忽略的目录内，不得随源码分发。UI ABI 检查使用该安装目录自带的 Compose 和 Workshop API，以便核对侧栏字节码实际调用的 `LazyColumn` 签名。
 
 产物为 `build/dist/plugin-vip.mystery0.spw.navidrome-<版本号>.spmod` 及内容相同的 `.zip`，构建器打印 SHA-256 并检查包内没有宿主、Compose、Kotlin、PF4J 或测试类。
 
