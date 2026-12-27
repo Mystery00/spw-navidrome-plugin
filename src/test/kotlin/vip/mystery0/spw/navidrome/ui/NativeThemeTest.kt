@@ -21,6 +21,7 @@ object NativeThemeTest {
                 Color.Gray,
                 if (dark) Color(0xff181818) else Color.White,
                 if (dark) Color(0xff242424) else Color.White,
+                if (dark) Color(0xff292929) else Color(0xfffafafa),
                 Color.Gray,
                 Color.White,
                 Color.Green,
@@ -29,6 +30,13 @@ object NativeThemeTest {
             )
         val light = palette(false)
         val dark = palette(true)
+        check(light.popup != dark.popup && light.popup != light.surface)
+        for (theme in listOf(light, dark)) {
+            check(theme.hover != theme.surface && theme.hover.alpha == 1f)
+            check(theme.cardBorder != theme.surface && theme.cardBorder.alpha == 1f)
+            check(theme.coverPlaceholder != theme.surface && theme.coverPlaceholder.alpha == 1f)
+            check(theme.scrim.alpha > 0f && theme.scrim.alpha < 1f)
+        }
         check(light.selected != dark.selected) { "Selected surface must follow host palette" }
         check(dark.input.red < .2f && light.input.red > .9f) {
             "Input background must follow host surface"

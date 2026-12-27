@@ -283,10 +283,12 @@ final class NativePresentation {
     final class Prepared implements AutoCloseable {
         Object owner;
         final Object document;
+        final boolean coverOnly;
 
-        Prepared(Object owner, Object document) {
+        Prepared(Object owner, Object document, boolean coverOnly) {
             this.owner = owner;
             this.document = document;
+            this.coverOnly = coverOnly;
         }
 
         public void close() throws Exception {
@@ -336,7 +338,7 @@ final class NativePresentation {
         return f;
     }
 
-    Prepared prepare(byte[] cover, String lyrics) throws Exception {
+    Prepared prepare(byte[] cover, String lyrics, boolean coverOnly) throws Exception {
         Object owner = null;
         if (cover != null) {
             Object image =
@@ -345,12 +347,14 @@ final class NativePresentation {
                 owner = bindings.wrapBitmap.newInstance(bindings.asBitmap.invoke(null, image));
             }
         }
+        // 原生曲库歌词由播放扩展点或宿主提供，不构造空歌词覆盖它。
+        if (coverOnly) return new Prepared(owner, null, true);
         try {
             Object parsed =
                     lyrics == null || lyrics.isBlank()
                             ? this.lyrics.empty.invoke(null)
                             : this.lyrics.parse.invoke(null, lyrics);
-            return new Prepared(owner, parsed);
+            return new Prepared(owner, parsed, false);
         } catch (Exception | LinkageError e) {
             if (owner != null) ((AutoCloseable) owner).close();
             throw e;
@@ -359,6 +363,7 @@ final class NativePresentation {
 
     boolean publish(Prepared prepared, String sourceId, Current current) throws Exception {
         try {
+            if (prepared.coverOnly && prepared.owner == null) return true;
             synchronized (lock) {
                 if (!current.check()) return false;
                 Object previous = imageOwner.get(service);
@@ -370,6 +375,7 @@ final class NativePresentation {
                 updateImage.publish(monitor, ours, sourceId);
                 if (previous != null && previous != ours) ((AutoCloseable) previous).close();
             }
+            if (prepared.coverOnly) return true;
             synchronized (lyricsLock) {
                 if (!current.check()) return false;
                 Object previous = stateValue.invoke(lyricsState);

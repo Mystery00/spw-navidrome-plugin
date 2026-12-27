@@ -54,6 +54,7 @@ public final class NativeStateTest {
                     type.getConstructor(AppSession.class, CredentialStore.class)
                             .newInstance(session, store);
             try {
+                type.getMethod("attachPage").invoke(state);
                 try {
                     if ((boolean) type.getMethod("getShowAccount").invoke(state))
                         throw new AssertionError("Restore must not flash account form");
@@ -62,6 +63,19 @@ public final class NativeStateTest {
                 }
                 waitFor(() -> session.connected(), "Saved account reconnect");
                 waitFor(() -> size(type, state, "getCollections") == 1, "Album response");
+                Object album =
+                        ((java.util.List<?>) type.getMethod("getCollections").invoke(state))
+                                .getFirst();
+                type.getMethod("open", album.getClass()).invoke(state, album);
+                waitFor(() -> size(type, state, "getSongs") == 2, "Album details");
+                if (!"album".equals(type.getMethod("getMode").invoke(state))) {
+                    throw new AssertionError("Opening an album must enter its own detail page");
+                }
+                type.getMethod("back").invoke(state);
+                if (size(type, state, "getCollections") != 1
+                        || size(type, state, "getSongs") != 0) {
+                    throw new AssertionError("Back must restore the original loaded album page");
+                }
                 try {
                     if ((boolean) type.getMethod("getShowAccount").invoke(state))
                         throw new AssertionError("Successful restore must collapse account form");
@@ -75,10 +89,9 @@ public final class NativeStateTest {
                 type.getMethod("setQuery", String.class).invoke(state, "song");
                 type.getMethod("search", boolean.class).invoke(state, false);
                 waitFor(() -> size(type, state, "getSongs") == 1, "Search response");
-                type.getMethod("search", boolean.class).invoke(state, true);
-                waitFor(() -> size(type, state, "getSongs") == 2, "Search pagination append");
-                if (!server.query.get("songOffset").equals("1"))
-                    throw new AssertionError("Search offset must track fetched rows");
+                if ((boolean) type.getMethod("getMore").invoke(state)) {
+                    throw new AssertionError("A short search page must end pagination");
+                }
                 slow.set(true);
                 type.getMethod("setUsername", String.class).invoke(state, "second-synthetic-user");
                 type.getMethod("setPassword", String.class)
@@ -101,6 +114,10 @@ public final class NativeStateTest {
             } finally {
                 ((AutoCloseable) state).close();
             }
+            // Kotlin 页面测试只在 Gradle 的 nativeStateTest 运行，Java 独立回归仍可单独编译。
+            Class.forName("vip.mystery0.spw.navidrome.LibraryStateTest")
+                    .getMethod("run", Path.class, CredentialStore.class)
+                    .invoke(null, root, store);
         } finally {
             try (var paths = Files.walk(root)) {
                 for (Path p : paths.sorted(java.util.Comparator.reverseOrder()).toList())

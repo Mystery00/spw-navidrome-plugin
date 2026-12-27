@@ -17,12 +17,25 @@ internal data class NativePalette(
     val subText: Color,
     val background: Color,
     val surface: Color,
+    val popup: Color,
     val border: Color,
     val onHighlight: Color,
     val success: Color,
     val warning: Color,
     val error: Color,
 ) {
+    val hover: Color
+        get() = text.copy(alpha = if (dark) .08f else .045f).compositeOver(surface)
+
+    val cardBorder: Color
+        get() = border.copy(alpha = if (dark) .48f else .32f).compositeOver(surface)
+
+    val coverPlaceholder: Color
+        get() = highlight.copy(alpha = if (dark) .14f else .075f).compositeOver(surface)
+
+    val scrim: Color
+        get() = Color.Black.copy(alpha = if (dark) .32f else .18f)
+
     val selected: Color
         get() = highlight.copy(alpha = if (dark) .24f else .13f).compositeOver(surface)
 
@@ -86,6 +99,7 @@ internal object HostTheme {
                 c[2],
                 c[3],
                 c[4],
+                c[5],
                 c[6],
                 c[7],
                 c[8],

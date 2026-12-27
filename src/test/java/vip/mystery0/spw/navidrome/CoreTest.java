@@ -27,8 +27,11 @@ public final class CoreTest {
         interceptorRemoval();
         lyrics();
         nativeMetadata();
+        StubPlaybackCoverTest.run();
         highResolutionCover();
+        LibraryBrowsingTest.run();
         PlaybackReportingTest.run();
+        vip.mystery0.spw.navidrome.library.StubLibraryTest.run();
         vip.mystery0.spw.navidrome.host.HostReflectionTest.run();
     }
 

@@ -29,6 +29,8 @@ dependencies {
         compileOnly("org.pf4j:pf4j:3.12.0")
         testRuntimeOnly("org.slf4j:slf4j-simple:2.0.17")
         testRuntimeOnly("net.java.dev.jna:jna-platform:5.17.0")
+        // 独立测试使用与 Compose 对应的 Windows 原生解码器，仅进入测试类路径。
+        testRuntimeOnly("org.jetbrains.skiko:skiko-awt-runtime-windows-x64:0.150.2")
     } else {
         compileOnly(files("tools/.cache/host-compile-only.jar"))
     }
@@ -88,6 +90,20 @@ tasks.register<JavaExec>("nativeThemeTest") {
     enableAssertions = true
 }
 
+tasks.register<JavaExec>("coverArtLoaderTest") {
+    dependsOn("testClasses")
+    mainClass.set("vip.mystery0.spw.navidrome.ui.CoverArtLoaderTest")
+    val archive = providers.gradleProperty("spwHostJar").orNull
+    if (archive == null) {
+        classpath = sourceSets.test.get().runtimeClasspath
+    } else {
+        classpath = sourceSets.test.get().output + sourceSets.main.get().output + files(archive)
+        systemProperty("skiko.library.path", file(archive).parent)
+    }
+    enableAssertions = true
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+}
+
 // 只重命名合成测试类的 JVM 标识，保留 Metadata，以模拟宿主重新混淆。
 val remapMetadataFixture =
     tasks.register<Exec>("remapMetadataFixture") {
@@ -126,6 +142,7 @@ tasks.register<JavaExec>("hostUiAbiTest") {
     providers.gradleProperty("spwHostJar").orNull?.let {
         classpath += files(it)
         args(it)
+        systemProperty("skiko.library.path", file(it).parent)
     }
     enableAssertions = true
     jvmArgs("--enable-native-access=ALL-UNNAMED")

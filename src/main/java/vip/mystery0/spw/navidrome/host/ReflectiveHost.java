@@ -3,6 +3,7 @@ package vip.mystery0.spw.navidrome.host;
 import vip.mystery0.spw.navidrome.model.Models.Song;
 import vip.mystery0.spw.navidrome.net.SubsonicClient;
 import vip.mystery0.spw.navidrome.stream.LoopbackServer;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.*;
 import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -51,17 +52,43 @@ public final class ReflectiveHost implements HostAdapter {
 
     private Class<?> itemType, interceptorType;
     private Constructor<?> itemConstructor;
-    private Method location, itemId, currentItem, create, box;
+    private Method location, itemId, currentItem;
     private Method isPlaying, positionMs, playerState, sourceItem;
     private Field playbackSource;
     private Object sourceHolder;
     private NativePresentation.LyricsLoad lyricsLoad;
     private HostBindings bindings;
-    private Object rangeFactory, owner;
+    private java.util.function.Consumer<String> streamLog =
+            message -> System.err.println("[SPW Navidrome] " + message);
     private volatile LoopbackServer streams;
+    private volatile StubMediaResolver stubResolver;
     private volatile boolean closed;
     private final List<Slot> slots = new ArrayList<>();
     private final List<Object> ownedItems = new ArrayList<>();
+    private volatile StubPlayback stubPlayback = new StubPlayback();
+
+    /** 预加载可与当前播放交叠，只按本次拦截的宿主对象身份认领，不持有曲库条目。 */
+    static final class StubPlayback {
+        private final List<WeakReference<Object>> items = new ArrayList<>();
+        private boolean retired;
+
+        synchronized boolean claim(Object item) {
+            if (retired) {
+                return false;
+            }
+            items.removeIf(ref -> ref.refersTo(null) || ref.refersTo(item));
+            items.add(new WeakReference<>(item));
+            return true;
+        }
+
+        synchronized void retire() {
+            retired = true;
+        }
+
+        synchronized boolean owns(Object current) {
+            return current != null && items.stream().anyMatch(ref -> ref.refersTo(current));
+        }
+    }
 
     private record Slot(Object holder, Field field) {}
 
@@ -85,13 +112,6 @@ public final class ReflectiveHost implements HostAdapter {
         lyricsLoad = bindings.presentation.load;
         interceptorType = bindings.interceptor;
         Class<?> ctrl = bindings.controller;
-        Class<?> range = bindings.createStream.getDeclaringClass();
-        Class<?> ownerType =
-                bindings.reflection.type("com.xuncorp.voxzen.cast.HttpRangeStreamOwner");
-        create = bindings.createStream;
-        rangeFactory = range.getField("INSTANCE").get(null);
-        owner = ownerType.getField("MusicVideo").get(null);
-        box = type("kotlin.Result").getMethod("box-impl", Object.class);
         Object activeController = ctrl.getField("INSTANCE").get(null);
         Field serviceField = ctrl.getDeclaredField("service");
         serviceField.setAccessible(true);
@@ -120,8 +140,62 @@ public final class ReflectiveHost implements HostAdapter {
             slots.add(new Slot(instance, holder.list()));
         }
         this.bindings = bindings;
+        streamLog = diagnosticLog(bindings.reflection);
         controller = activeController;
         System.out.println("[SPW Navidrome] Dynamic host capabilities verified: " + version);
+    }
+
+    /** 桌面端没有控制台。只写处理阶段和异常类型，不传递路径、URL 或异常对象。 */
+    static java.util.function.Consumer<String> diagnosticLog(HostReflection reflection) {
+        try {
+            Class<?> logger = reflection.type("com.xuncorp.voxzen.util.FileLogger");
+            Object instance = logger.getField("INSTANCE").get(null);
+            Method debug = logger.getMethod("debug", String.class, String.class);
+            return message -> {
+                try {
+                    debug.invoke(instance, "SPW Navidrome", message);
+                } catch (ReflectiveOperationException | LinkageError e) {
+                    System.err.println("[SPW Navidrome] " + message);
+                }
+            };
+        } catch (ReflectiveOperationException | LinkageError e) {
+            return message -> System.err.println("[SPW Navidrome] " + message);
+        }
+    }
+
+    @Override
+    public void setStubResolver(StubMediaResolver resolver) {
+        this.stubResolver = resolver;
+    }
+
+    @Override
+    public void ensureInterceptor() throws Exception {
+        if (closed) {
+            return;
+        }
+        if (controller == null) {
+            check();
+        }
+        installProxy();
+    }
+
+    private void installProxy() throws Exception {
+        if (proxy != null) {
+            return;
+        }
+        proxy = streamInterceptor(bindings);
+        try {
+            for (Slot s : slots) {
+                List<Object> copy = new CopyOnWriteArrayList<>((List<?>) s.field.get(s.holder));
+                copy.add(proxy);
+                s.field.set(s.holder, copy);
+            }
+            streamLog.accept("Stream interceptor installed");
+        } catch (Exception e) {
+            streamLog.accept("Stream interceptor install failed: " + e.getClass().getSimpleName());
+            removeProxy();
+            throw e;
+        }
     }
 
     @Override
@@ -131,20 +205,9 @@ public final class ReflectiveHost implements HostAdapter {
         if (songs.isEmpty() || index < 0 || index >= songs.size())
             throw new IllegalArgumentException("请选择歌曲");
         if (controller == null) check();
+        server.requireActive();
         streams = server;
-        if (proxy == null) {
-            proxy = streamInterceptor(bindings);
-            try {
-                for (Slot s : slots) {
-                    List<Object> copy = new CopyOnWriteArrayList<>((List<?>) s.field.get(s.holder));
-                    copy.add(proxy);
-                    s.field.set(s.holder, copy);
-                }
-            } catch (Exception e) {
-                removeProxy();
-                throw e;
-            }
-        }
+        installProxy();
         List<Object> items = new ArrayList<>();
         for (Song song : songs)
             items.add(
@@ -155,10 +218,13 @@ public final class ReflectiveHost implements HostAdapter {
                             song.album(),
                             song.artist(),
                             server.url(song.id())));
+        server.requireActive();
         bindings.setQueue.invoke(controller, items, index);
         ownedItems.clear();
         ownedItems.addAll(items);
+        server.requireActive();
         bindings.prepare.invoke(controller);
+        server.requireActive();
         bindings.play.invoke(controller);
         System.out.println(
                 "[SPW Navidrome] Native queue submitted: count="
@@ -168,6 +234,7 @@ public final class ReflectiveHost implements HostAdapter {
     }
 
     Object streamInterceptor(HostBindings bindings) {
+        StubPlayback session = stubPlayback;
         return Proxy.newProxyInstance(
                 bindings.interceptor.getClassLoader(),
                 new Class<?>[] {bindings.interceptor},
@@ -178,17 +245,75 @@ public final class ReflectiveHost implements HostAdapter {
                             case "hashCode" -> System.identityHashCode(p);
                             default -> "spw-navidrome-interceptor";
                         };
-                    if (m.isDefault()) return InvocationHandler.invokeDefault(p, m, args);
+                    if (m.isDefault()) {
+                        if (m.getReturnType() == boolean.class
+                                && m.getParameterCount() == 1
+                                && args != null
+                                && args.length == 1
+                                && bindings.item.isInstance(args[0])
+                                && isOwnedMedia(bindings, args[0])) {
+                            return true;
+                        }
+                        return InvocationHandler.invokeDefault(p, m, args);
+                    }
                     if (!m.equals(bindings.interceptStream))
                         throw new UnsupportedOperationException(m.toString());
-                    LoopbackServer active = streams;
-                    if (closed || active == null) return null;
+                    if (closed) return null;
                     String url = (String) bindings.location.invoke(args[1]);
-                    if (!active.owns(url)) return null;
-                    if (((Long) args[2]) != 0L || ((Long) args[3]) != 0L) return null;
-                    Object result = create.invoke(rangeFactory, url, args[4], owner);
-                    return box.invoke(null, result);
+                    boolean complete = (long) args[2] == 0L && (long) args[3] == 0L;
+                    LoopbackServer active = streams;
+                    if (complete && active != null && active.active() && active.owns(url)) {
+                        return openStream(bindings, url, (int) args[4]);
+                    }
+                    StubMediaResolver resolver = stubResolver;
+                    if (resolver != null && resolver.ownsPath(url)) {
+                        String mappedUrl = complete ? resolver.resolveStreamUrl(url) : null;
+                        // 先认领再交给 BASS，断开时也能停止正在开流的当前项。
+                        if (mappedUrl != null && session.claim(args[1])) {
+                            streamLog.accept("Opening indexed stub stream");
+                            return openStream(bindings, mappedUrl, (int) args[4]);
+                        }
+                        String reason =
+                                complete
+                                        ? "No matching active session for stub track"
+                                        : "Stub stream requires the complete source";
+                        streamLog.accept(reason);
+                        Object failure =
+                                bindings.createFailure.invoke(null, new IllegalStateException(reason));
+                        return bindings.boxResult.invoke(null, failure);
+                    }
+                    return null;
                 });
+    }
+
+    private Object openStream(HostBindings bindings, String url, int flags)
+            throws ReflectiveOperationException {
+        Object result =
+                bindings.createStream.invoke(
+                        bindings.rangeFactory, url, flags, bindings.streamOwner);
+        // 工厂将开流失败放入 Result；异常消息可能含地址，只记录异常类型。
+        Throwable error = (Throwable) bindings.exceptionOrNull.invoke(null, result);
+        if (error != null && !(error instanceof java.util.concurrent.CancellationException)) {
+            streamLog.accept("Range stream open failed: " + error.getClass().getSimpleName());
+        }
+        return bindings.boxResult.invoke(null, result);
+    }
+
+    private boolean isOwnedMedia(HostBindings bindings, Object item) {
+        if (closed || item == null) {
+            return false;
+        }
+        try {
+            String url = (String) bindings.location.invoke(item);
+            LoopbackServer active = streams;
+            if (active != null && active.active() && active.owns(url)) {
+                return true;
+            }
+            StubMediaResolver resolver = stubResolver;
+            return resolver != null && resolver.ownsPath(url);
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private void removeProxy() throws Exception {
@@ -208,14 +333,24 @@ public final class ReflectiveHost implements HostAdapter {
 
     @Override
     public String currentLocation() throws Exception {
-        if (closed || streams == null) return null;
+        if (closed || controller == null) return null;
         Object item = currentItem.invoke(player);
         if (item == null) return null;
         String url = (String) location.invoke(item);
-        if (!streams.owns(url)) return null;
+        LoopbackServer active = streams;
+        boolean direct = active != null && active.active() && active.owns(url);
+        if (!direct) {
+            // 仅凭文件名不能认领宿主曲目，提交到 Main 时也要复核对象身份和账户。
+            StubMediaResolver resolver = stubResolver;
+            if (!stubPlayback.owns(item)
+                    || resolver == null
+                    || !resolver.hasActiveCover(new java.io.File(url))) {
+                return null;
+            }
+        }
         // 等宿主本轮封面/歌词加载结束，避免随后被默认空值覆盖。
         if (!completed(bindings.loadedJob) || !completed(bindings.refreshedJob)) return null;
-        return lyricsLoad == null || lyricsLoad.ready(service, item) ? url : null;
+        return !direct || lyricsLoad == null || lyricsLoad.ready(service, item) ? url : null;
     }
 
     private boolean completed(Field field) throws Exception {
@@ -241,13 +376,13 @@ public final class ReflectiveHost implements HostAdapter {
 
     @Override
     public Object metadataRevision() throws Exception {
-        return controller == null
-                ? null
-                : new Revision(
-                        currentItem.invoke(player),
-                        bindings.loadedJob.get(service),
-                        bindings.refreshedJob.get(service),
-                        lyricsLoad == null ? null : lyricsLoad.job(service));
+        if (controller == null) return null;
+        Object item = currentItem.invoke(player);
+        return new Revision(
+                item,
+                bindings.loadedJob.get(service),
+                bindings.refreshedJob.get(service),
+                lyricsLoad == null || stubPlayback.owns(item) ? null : lyricsLoad.job(service));
     }
 
     @Override
@@ -263,16 +398,20 @@ public final class ReflectiveHost implements HostAdapter {
         if (!url.equals(currentLocation())) return false;
         if (metadataTask != null) {
             if (!metadataTask.isDone()) return false;
-            boolean applied = metadataTask.get();
+            var finished = metadataTask;
             metadataTask = null;
-            if (applied && url.equals(pendingLocation) && Objects.equals(revision, pendingRevision))
+            if (url.equals(pendingLocation)
+                    && Objects.equals(revision, pendingRevision)
+                    && finished.get()) {
                 return true;
+            }
         }
         if (presentation == null)
             presentation = new NativePresentation(loader, service, bindings.presentation);
         long generation = metadataEpoch.get();
         NativePresentation target = presentation;
-        NativePresentation.Prepared prepared = target.prepare(cover, lyrics);
+        boolean coverOnly = stubPlayback.owns(((Revision) revision).item);
+        NativePresentation.Prepared prepared = target.prepare(cover, lyrics, coverOnly);
         pendingLocation = url;
         pendingRevision = revision;
         metadataTask =
@@ -319,6 +458,7 @@ public final class ReflectiveHost implements HostAdapter {
 
     @Override
     public void detach() throws Exception {
+        stubPlayback.retire();
         invalidateMetadata();
         metadataTask = null;
         try {
@@ -336,10 +476,15 @@ public final class ReflectiveHost implements HostAdapter {
                                 }
                             }
                         });
-            if (controller != null && streams != null) {
+            if (controller != null && (streams != null || proxy != null)) {
                 Object current = currentItem.invoke(player);
-                if (current != null && streams.owns((String) location.invoke(current)))
+                boolean direct =
+                        current != null
+                                && streams != null
+                                && streams.owns((String) location.invoke(current));
+                if (direct || stubPlayback.owns(current)) {
                     bindings.stop.invoke(controller);
+                }
                 // 仅删除本插件提交的条目，不清空宿主或其它模组队列。
                 if (!ownedItems.isEmpty()) {
                     Object array = Array.newInstance(itemType, ownedItems.size());
@@ -349,6 +494,7 @@ public final class ReflectiveHost implements HostAdapter {
                 }
             }
         } finally {
+            stubPlayback = new StubPlayback();
             streams = null;
             ownedItems.clear();
             if (proxy != null) removeProxy();

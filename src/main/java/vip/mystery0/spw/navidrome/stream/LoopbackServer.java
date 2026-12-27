@@ -31,6 +31,7 @@ public final class LoopbackServer implements AutoCloseable {
                         return t;
                     });
     private volatile boolean closed;
+    private volatile boolean revoked;
     private static final Pattern CONTENT_RANGE = Pattern.compile("bytes (\\d+)-(\\d+)/(\\d+)");
 
     public LoopbackServer(SubsonicClient client, AudioCache cache, Consumer<String> error)
@@ -46,7 +47,7 @@ public final class LoopbackServer implements AutoCloseable {
     }
 
     public synchronized String url(String id) {
-        if (closed) throw new IllegalStateException("Stream server closed");
+        requireActive();
         return songs.computeIfAbsent(
                 id,
                 k -> {
@@ -58,6 +59,19 @@ public final class LoopbackServer implements AutoCloseable {
 
     public boolean owns(String url) {
         return songs.containsValue(url);
+    }
+
+    /** 立即禁止新建路由和取流；保留归属信息，供后台停止并移除自己的原生队列。 */
+    public void revoke() {
+        revoked = true;
+    }
+
+    public boolean active() {
+        return !revoked && !closed;
+    }
+
+    public void requireActive() {
+        if (!active()) throw new IllegalStateException("Stream session expired");
     }
 
     private void accept() {
@@ -117,6 +131,10 @@ public final class LoopbackServer implements AutoCloseable {
                     throw new IOException("Duplicate header");
             }
             String id = routes.get(request[1]);
+            if (!active()) {
+                fail(out, 410);
+                return;
+            }
             if (id == null) {
                 fail(out, 404);
                 return;
@@ -138,6 +156,7 @@ public final class LoopbackServer implements AutoCloseable {
             AudioCache.Entry hit = cache.get(key);
             if (hit != null) {
                 try (InputStream file = java.nio.file.Files.newInputStream(hit.path())) {
+                    requireActive();
                     headers(
                             out,
                             hit.status(),
@@ -146,7 +165,14 @@ public final class LoopbackServer implements AutoCloseable {
                             hit.contentRange(),
                             hit.ranges());
                     sent = true;
-                    if (!head) file.transferTo(out);
+                    if (!head) {
+                        byte[] buffer = new byte[32768];
+                        int read;
+                        while ((read = file.read(buffer)) >= 0) {
+                            requireActive();
+                            out.write(buffer, 0, read);
+                        }
+                    }
                     out.flush();
                     return;
                 } catch (java.nio.file.NoSuchFileException ignored) {
@@ -211,6 +237,7 @@ public final class LoopbackServer implements AutoCloseable {
                                     || sample.startsWith("[")))
                         throw new SubsonicClient.ApiException("音频端点返回 XML/JSON 错误，已拒绝送入播放器");
                     if (length > 0 && prefix.length == 0) throw new EOFException();
+                    requireActive();
                     headers(out, status, type, length, cr, ranges);
                     sent = true;
                     if (head) return;
@@ -227,7 +254,7 @@ public final class LoopbackServer implements AutoCloseable {
                         byte[] b = new byte[32768];
                         int n;
                         while ((n = body.read(b)) != -1) {
-                            if (closed || Thread.currentThread().isInterrupted())
+                            if (!active() || Thread.currentThread().isInterrupted())
                                 throw new IOException("Cancelled");
                             count += n;
                             if (length >= 0 && count > length)
@@ -243,7 +270,7 @@ public final class LoopbackServer implements AutoCloseable {
                                 }
                         }
                         if (length >= 0 && count != length) throw new EOFException();
-                        if (writer != null) writer.commit();
+                        if (writer != null && active()) writer.commit();
                     } finally {
                         if (writer != null) writer.close();
                     }
@@ -255,13 +282,14 @@ public final class LoopbackServer implements AutoCloseable {
             if (!closed) {
                 if (!sent)
                     try {
-                        fail(socket.getOutputStream(), 502);
+                        fail(socket.getOutputStream(), active() ? 502 : 410);
                     } catch (IOException ignored) {
                     }
-                error.accept(
-                        e instanceof SubsonicClient.ApiException
-                                ? e.getMessage()
-                                : "音频读取中断；请检查网络后重新点击播放");
+                if (active())
+                    error.accept(
+                            e instanceof SubsonicClient.ApiException
+                                    ? e.getMessage()
+                                    : "音频读取中断；请检查网络后重新点击播放");
                 // socket 关闭会终止已发送的响应，绝不把错误正文拼到音频后面。
             }
         } finally {
@@ -288,6 +316,7 @@ public final class LoopbackServer implements AutoCloseable {
                                 switch (status) {
                                     case 200 -> "OK";
                                     case 206 -> "Partial Content";
+                                    case 410 -> "Gone";
                                     case 416 -> "Range Not Satisfiable";
                                     default -> "Error";
                                 })

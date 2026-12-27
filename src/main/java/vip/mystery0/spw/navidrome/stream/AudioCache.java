@@ -11,6 +11,8 @@ public final class AudioCache implements AutoCloseable {
     private final Path root;
     private final long capacity;
     private long reserved;
+    // 面板只读取该快照，避免在 EDT 等待文件创建、替换或清理。
+    private volatile long occupied;
     private long generation;
     private boolean closed;
     private final LinkedHashMap<String, Entry> entries = new LinkedHashMap<>(16, 0.75f, true);
@@ -44,12 +46,15 @@ public final class AudioCache implements AutoCloseable {
     public synchronized Entry get(String key) {
         Entry e = entries.get(key);
         if (e != null && Files.isRegularFile(e.path())) return e;
-        entries.remove(key);
+        if (e != null) {
+            entries.remove(key);
+            occupied -= e.length();
+        }
         return null;
     }
 
-    public synchronized long size() {
-        return entries.values().stream().mapToLong(Entry::length).sum() + reserved;
+    public long size() {
+        return occupied;
     }
 
     public synchronized Writer begin(
@@ -59,12 +64,14 @@ public final class AudioCache implements AutoCloseable {
         while (size() + length > capacity && !entries.isEmpty()) {
             String oldest = entries.keySet().iterator().next();
             Entry old = entries.remove(oldest);
+            occupied -= old.length();
             Files.deleteIfExists(old.path());
         }
         if (size() + length > capacity) return null;
         Path temp = root.resolve(UUID.randomUUID() + ".part");
         OutputStream out = Files.newOutputStream(temp);
         reserved += length;
+        occupied += length;
         return new Writer(
                 key, temp, out, new Entry(null, status, type, range, ranges, length), generation);
     }
@@ -79,6 +86,7 @@ public final class AudioCache implements AutoCloseable {
                 failure = ex;
             }
         entries.clear();
+        occupied = reserved;
         if (failure != null) throw failure;
     }
 
@@ -127,7 +135,13 @@ public final class AudioCache implements AutoCloseable {
                                             meta.contentRange(),
                                             meta.ranges(),
                                             written));
-                    if (old != null) Files.deleteIfExists(old.path());
+                    // 原预留空间现在成为已提交分段，两者不重复计入容量。
+                    finished = true;
+                    reserved -= meta.length();
+                    if (old != null) {
+                        occupied -= old.length();
+                        Files.deleteIfExists(old.path());
+                    }
                 }
             }
             close();
@@ -141,6 +155,7 @@ public final class AudioCache implements AutoCloseable {
                 synchronized (AudioCache.this) {
                     if (!finished) {
                         reserved -= meta.length();
+                        occupied -= meta.length();
                         finished = true;
                     }
                 }

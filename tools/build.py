@@ -8,6 +8,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 import zipfile
 from urllib.parse import urlsplit
 
@@ -72,8 +73,8 @@ def main():
     )
     p.add_argument("--tag", help="Use a release tag as the package version")
     args = p.parse_args()
-    if args.standalone and (args.host or args.test_only):
-        p.error("--standalone cannot be combined with --host or --test-only")
+    if args.standalone and args.test_only:
+        p.error("--standalone cannot be combined with --test-only")
     run([sys.executable, ROOT / "tools/test_build.py"])
     meta = json.loads((ROOT / "project.json").read_text(encoding="utf-8"))
     if args.tag:
@@ -107,6 +108,7 @@ def main():
                 "credentialStoreTest",
                 "nativeStateTest",
                 "nativeThemeTest",
+                "coverArtLoaderTest",
                 "metadataRenamingTest",
                 "hostUiResolverTest",
                 "permissionLifecycleTest",
@@ -115,8 +117,11 @@ def main():
             env=env,
             check=True,
         )
-        package(meta)
-        print("HOST ABI TESTS SKIPPED: standalone build does not include SPW.")
+        artifact = package(meta)
+        if args.host:
+            verify_packaged_abi(args.jdk, args.host, artifact)
+        else:
+            print("HOST ABI TESTS SKIPPED: standalone build does not include SPW.")
         return
     # 编译器输出只能清理工作区内固定路径。
     import shutil
@@ -222,6 +227,7 @@ def main():
             "classes",
             "nativeStateTest",
             "nativeThemeTest",
+            "coverArtLoaderTest",
             "metadataRenamingTest",
             "hostUiResolverTest",
             "hostUiAbiTest",
@@ -232,6 +238,50 @@ def main():
         check=True,
     )
     package(meta)
+
+
+def verify_packaged_abi(jdk, host_home, artifact):
+    """从独立安装包加载产品类，运行时只提供实际宿主及测试入口。"""
+    host = pathlib.Path(host_home).resolve() / "app" / "ffmpeg-x64.dll"
+    java = pathlib.Path(jdk) / "bin/java.exe"
+    tests = ROOT / "build/classes"
+    with tempfile.TemporaryDirectory() as work, zipfile.ZipFile(artifact) as archive:
+        for name in archive.namelist():
+            if name.startswith("classes/"):
+                archive.extract(name, work)
+        classpath = os.pathsep.join(
+            map(
+                str,
+                [
+                    pathlib.Path(work) / "classes",
+                    tests / "java/test",
+                    tests / "kotlin/test",
+                ],
+            )
+        )
+        run(
+            [
+                java,
+                "-ea",
+                "-cp",
+                classpath,
+                "vip.mystery0.spw.navidrome.host.HostBindingsTest",
+                host,
+            ]
+        )
+        run(
+            [
+                java,
+                "-ea",
+                "--enable-native-access=ALL-UNNAMED",
+                f"-Dskiko.library.path={host.parent}",
+                "-cp",
+                classpath + os.pathsep + str(host),
+                "vip.mystery0.spw.navidrome.ui.HostUiAbiTest",
+                host,
+                artifact,
+            ]
+        )
 
 
 def package(meta):
@@ -287,23 +337,22 @@ def package(meta):
         assert (
             "classes/" + meta["mainClass"].replace(".", "/") + ".class" in z.namelist()
         )
-        assert not any(
-            n.startswith(
-                (
-                    "classes/com/xuncorp/",
-                    "classes/kotlin/",
-                    "classes/androidx/",
-                    "classes/org/pf4j/",
-                )
-            )
-            for n in z.namelist()
+        own_classes = (
+            "classes/" + meta["mainClass"].rsplit(".", 1)[0].replace(".", "/") + "/"
         )
+        assert all(
+            n.startswith(own_classes) for n in z.namelist() if n.endswith(".class")
+        )
+        assert not any(n.lower().endswith((".jar", ".dll")) for n in z.namelist())
+        assert len(z.namelist()) == len(set(z.namelist()))
+        assert z.read("META-INF/MANIFEST.MF") == z.read("classes/META-INF/MANIFEST.MF")
         assert not any("Test" in n or "MockServer" in n for n in z.namelist())
     # 官方发布使用 SPMOD；另附本机已验证可导入的同内容 ZIP。
     shutil.copyfile(target, target.with_suffix(".zip"))
     print("BUILD OK:", target)
     print("IMPORT ZIP:", target.with_suffix(".zip"))
     print("SHA256:", hashlib.sha256(target.read_bytes()).hexdigest())
+    return target
 
 
 if __name__ == "__main__":

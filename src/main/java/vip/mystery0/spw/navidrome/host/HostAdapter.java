@@ -12,6 +12,10 @@ public interface HostAdapter extends AutoCloseable {
 
     void detach() throws Exception;
 
+    default void setStubResolver(StubMediaResolver resolver) {}
+
+    default void ensureInterceptor() throws Exception {}
+
     default String currentLocation() throws Exception {
         return null;
     }

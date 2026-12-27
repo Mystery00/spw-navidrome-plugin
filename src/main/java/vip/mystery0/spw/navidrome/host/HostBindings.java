@@ -21,6 +21,8 @@ public final class HostBindings {
     final NativePresentation.Bindings presentation;
     final Field loadedJob, refreshedJob;
     final Method jobCompleted, interceptStream, setQueue, prepare, play, stop, removeItems;
+    final Object rangeFactory, streamOwner;
+    final Method boxResult, createFailure, exceptionOrNull;
     final List<Holder> holders;
 
     record Holder(Field holder, Field nestedHolder, Field list) {
@@ -190,6 +192,13 @@ public final class HostBindings {
                                                 new Class<?>[] {String.class, int.class, owner})
                                         && m.getReturnType() == Object.class,
                         "range stream factory");
+        // 占位曲目不属于 MV 或远程控制会话，不能随这两类流一起被宿主中止。
+        rangeFactory = range.getField("INSTANCE").get(null);
+        streamOwner = owner.getField("Unspecified").get(null);
+        Class<?> result = reflection.type("kotlin.Result");
+        boxResult = result.getMethod("box-impl", Object.class);
+        exceptionOrNull = result.getMethod("exceptionOrNull-impl", Object.class);
+        createFailure = reflection.type("kotlin.ResultKt").getMethod("createFailure", Throwable.class);
         List<Holder> found = new ArrayList<>();
         for (Class<?> current = player;
                 current != null && current != Object.class;

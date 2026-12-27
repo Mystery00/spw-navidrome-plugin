@@ -56,7 +56,8 @@ final class MockServer implements AutoCloseable {
                         if (!lastPath.endsWith("/stream")) {
                             String result =
                                     mode.equals("auth")
-                                            ? "{\"subsonic-response\":{\"status\":\"failed\",\"error\":{\"code\":40,\"message\":\"secret server text\"}}}"
+                                            ? "{\"subsonic-response\":{\"status\":\"failed\",\"error\":{\"code\":40,\"message\":\"secret"
+                                                    + " server text\"}}}"
                                             : "{\"subsonic-response\":{\"status\":\"ok\",\"version\":\"1.16.1\",\"searchResult3\":{\"song\":[{\"id\":\"uuid/中文&42\",\"title\":\"曲目\",\"duration\":12}]}}}";
                             if (mode.equals("browse")) {
                                 String payload =
@@ -64,7 +65,19 @@ final class MockServer implements AutoCloseable {
                                             case "getAlbumList2" ->
                                                     "\"albumList2\":{\"album\":[{\"id\":\"album-uuid\",\"name\":\"专辑\",\"songCount\":2}]}";
                                             case "getPlaylists" ->
-                                                    "\"playlists\":{\"playlist\":[{\"id\":\"playlist-uuid\",\"name\":\"歌单\",\"songCount\":2}]}";
+                                                    "\"playlists\":{\"playlist\":[{\"id\":\"playlist-uuid\",\"name\":\"歌单\",\"owner\":\"owner\",\"songCount\":2}]}";
+                                            case "getArtists" ->
+                                                    "\"artists\":{\"index\":[{\"artist\":[{\"id\":\"a1\",\"name\":\"甲\",\"albumCount\":3,\"coverArt\":\"art/1\"}]},{},{\"artist\":[{\"id\":\"a2\",\"name\":\"乙\"}]}]}";
+                                            case "getArtist" ->
+                                                    "\"artist\":{\"album\":[{\"id\":\"album-uuid\",\"name\":\"专辑\"}]}";
+                                            case "getStarred2" ->
+                                                    "\"starred2\":{\"artist\":[{\"id\":\"a1\"}],\"album\":[{\"id\":\"album-uuid\"}],\"song\":[{\"id\":\"s2\"}]}";
+                                            case "search3" ->
+                                                    "\"searchResult3\":{\"song\":[{\"id\":\"s2\"}]"
+                                                            + ("0".equals(q.get("albumCount"))
+                                                                    ? ""
+                                                                    : ",\"album\":[{\"id\":\"album-uuid\"}]")
+                                                            + "}";
                                             case "getAlbum" ->
                                                     "\"album\":{\"song\":[{\"id\":\"s1\",\"title\":\"一\"},{\"id\":\"s2\",\"title\":\"二\"}]}";
                                             case "getPlaylist" ->
@@ -106,7 +119,8 @@ final class MockServer implements AutoCloseable {
                         if (mode.equals("xml") || mode.equals("bom")) {
                             byte[] b =
                                     ((mode.equals("bom") ? "\ufeff" : "")
-                                                    + "<subsonic-response status=\"failed\"><error code=\"40\"/></subsonic-response>")
+                                                    + "<subsonic-response status=\"failed\"><error"
+                                                    + " code=\"40\"/></subsonic-response>")
                                             .getBytes(StandardCharsets.UTF_8);
                             x.getResponseHeaders().set("Content-Type", "application/octet-stream");
                             x.sendResponseHeaders(200, b.length);

@@ -12,7 +12,7 @@ Windows、JDK 25、Python 3.10 或更高。Gradle Wrapper 自动下载构建依�
 python tools/build.py --standalone --jdk 'C:\Java\jdk-25'
 ```
 
-脚本运行元数据校验、协议与流服务、请求隔离、真实 Windows DPAPI 合成凭据、页面状态、主题、权限及 Metadata 重命名回归，然后打包。API 由 JitPack 提供；编译通过不代表私有宿主 ABI 或实机播放已验证。
+脚本运行元数据校验、协议与流服务、请求隔离、真实 Windows DPAPI 合成凭据、页面状态、主题、缩略图解码与缓存、权限及 Metadata 重命名回归，然后打包。API 由 JitPack 提供。要额外验证独立产物，可在同一命令末尾添加 `--host '<SPW 安装目录>'`。脚本解包刚生成的安装包，使用其中的产品类和宿主的运行库执行播放绑定、UI 链接与图片解码测试。
 
 ### 本机宿主构建
 
@@ -22,7 +22,7 @@ python tools/build.py --standalone --jdk 'C:\Java\jdk-25'
 .\build.ps1 -HostHome 'C:\Program Files (x86)\Steam\steamapps\common\Salt Player for Windows' -JdkHome 'C:\Java\jdk-25'
 ```
 
-也可通过 `SPW_HOME` 和 `JAVA_HOME` 指定路径。构建器提取宿主 API 作为编译输入，并检查动态播放绑定、主题、配置页面与侧栏挂载点；抽取物保留在被 Git 忽略的目录内，不得随源码分发。UI ABI 检查使用该安装目录自带的 Compose 和 Workshop API，以便核对侧栏字节码实际调用的 `LazyColumn` 签名。
+也可通过 `SPW_HOME` 和 `JAVA_HOME` 指定路径。构建器提取宿主 API 作为编译输入，并检查动态播放绑定、主题、配置页面与侧栏挂载点。抽取物保留在被 Git 忽略的目录内，不得随源码分发。UI ABI 测试核对产品字节码对 Compose、Workshop、Skia、协程和 ImageIO 的类型与成员引用，并调用安装目录自带的 Skia 解码合成 PNG。视觉、交互与出声仍需在 SPW 中验收。
 
 产物为 `build/dist/plugin-vip.mystery0.spw.navidrome-<版本号>.spmod` 及内容相同的 `.zip`，构建器打印 SHA-256 并检查包内没有宿主、Compose、Kotlin、PF4J 或测试类。
 

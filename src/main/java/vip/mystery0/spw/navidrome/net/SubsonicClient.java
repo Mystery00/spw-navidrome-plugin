@@ -196,22 +196,47 @@ public final class SubsonicClient implements AutoCloseable {
     }
 
     public List<Models.Collection> albums(int offset) throws IOException {
-        return Json.objects(
-                        Json.object(
-                                        request(
-                                                        "getAlbumList2",
-                                                        Map.of(
-                                                                "type",
-                                                                "alphabeticalByName",
-                                                                "size",
-                                                                "50",
-                                                                "offset",
-                                                                Integer.toString(offset)))
-                                                .get("albumList2"))
-                                .get("album"))
-                .stream()
-                .map(Models.Collection::from)
+        return albums(Models.AlbumOrder.ALPHABETICAL_BY_NAME.type(), offset);
+    }
+
+    public List<Models.Collection> albums(String type, int offset) throws IOException {
+        var response =
+                request(
+                        "getAlbumList2",
+                        Map.of(
+                                "type",
+                                type,
+                                "size",
+                                Integer.toString(PAGE_SIZE),
+                                "offset",
+                                Integer.toString(offset)));
+        return collections(Json.object(response.get("albumList2")).get("album"));
+    }
+
+    public List<Models.Artist> artists() throws IOException {
+        var root = Json.object(request("getArtists", Map.of()).get("artists"));
+        return Json.objects(root.get("index")).stream()
+                .flatMap(index -> Json.objects(index.get("artist")).stream())
+                .map(Models.Artist::from)
                 .toList();
+    }
+
+    public List<Models.Collection> artistAlbums(String artistId) throws IOException {
+        var root = Json.object(request("getArtist", Map.of("id", artistId)).get("artist"));
+        return collections(root.get("album"));
+    }
+
+    public Models.StarredResult starred() throws IOException {
+        var root = Json.object(request("getStarred2", Map.of()).get("starred2"));
+        return new Models.StarredResult(collections(root.get("album")), songList(root.get("song")));
+    }
+
+    private static List<Models.Collection> collections(Object items) {
+        return Json.objects(items).stream().map(Models.Collection::from).toList();
+    }
+
+    private static List<Models.Song> songList(Object items) {
+        return Json.objects(items).stream().map(Models.Song::from).toList();
     }
 
     public List<Models.Song> album(String id) throws IOException {
@@ -224,10 +249,7 @@ public final class SubsonicClient implements AutoCloseable {
 
     private List<Models.Song> songs(String method, String root, String list, String id)
             throws IOException {
-        return Json.objects(Json.object(request(method, Map.of("id", id)).get(root)).get(list))
-                .stream()
-                .map(Models.Song::from)
-                .toList();
+        return songList(Json.object(request(method, Map.of("id", id)).get(root)).get(list));
     }
 
     public Models.Song song(String id) throws IOException {
@@ -235,46 +257,49 @@ public final class SubsonicClient implements AutoCloseable {
     }
 
     public List<Models.Collection> playlists() throws IOException {
-        return Json.objects(
-                        Json.object(request("getPlaylists", Map.of()).get("playlists"))
-                                .get("playlist"))
-                .stream()
-                .map(Models.Collection::from)
-                .toList();
+        return collections(
+                Json.object(request("getPlaylists", Map.of()).get("playlists")).get("playlist"));
     }
 
     public List<Models.Song> search(String query, int offset) throws IOException {
-        return Json.objects(
-                        Json.object(
-                                        request(
-                                                        "search3",
-                                                        Map.of(
-                                                                "query",
-                                                                query,
-                                                                "songCount",
-                                                                "50",
-                                                                "songOffset",
-                                                                Integer.toString(offset),
-                                                                "albumCount",
-                                                                "0",
-                                                                "artistCount",
-                                                                "0"))
-                                                .get("searchResult3"))
-                                .get("song"))
-                .stream()
-                .map(Models.Song::from)
-                .toList();
+        return searchAll(query, offset, 0).songs();
+    }
+
+    public Models.SearchResult searchAll(String query, int songOffset, int albumCount)
+            throws IOException {
+        var response =
+                request(
+                        "search3",
+                        Map.of(
+                                "query",
+                                query,
+                                "songCount",
+                                Integer.toString(PAGE_SIZE),
+                                "songOffset",
+                                Integer.toString(songOffset),
+                                "albumCount",
+                                Integer.toString(albumCount),
+                                "artistCount",
+                                "0"));
+        var root = Json.object(response.get("searchResult3"));
+        return new Models.SearchResult(collections(root.get("album")), songList(root.get("song")));
     }
 
     public byte[] cover(String id) throws IOException {
-        HttpURLConnection c = open("getCoverArt", Map.of("id", id, "size", "1024"), null);
+        return cover(id, 1024);
+    }
+
+    public byte[] cover(String id, int size) throws IOException {
+        if (size <= 0) throw new IllegalArgumentException("封面尺寸必须大于零");
+        HttpURLConnection c =
+                open("getCoverArt", Map.of("id", id, "size", Integer.toString(size)), null);
         try {
             if (c.getResponseCode() != 200) throw httpError(c.getResponseCode());
             String type = c.getContentType();
             if (type == null || !type.toLowerCase(Locale.ROOT).startsWith("image/"))
                 throw new ApiException("封面不可用");
             try (InputStream in = c.getInputStream()) {
-                return readBounded(in, 4 * 1024 * 1024);
+                return readBounded(in, size < 1024 ? 1024 * 1024 : 4 * 1024 * 1024);
             }
         } finally {
             release(c);
@@ -342,10 +367,15 @@ public final class SubsonicClient implements AutoCloseable {
         return new ApiException("无法连接或读取中断，请检查服务器地址及网络后重试");
     }
 
-    @Override
-    public synchronized void close() {
+    /** 先作废认证，耗时的连接中止可以稍后在后台执行。 */
+    public synchronized void invalidate() {
         closed = true;
         Arrays.fill(password, '\0');
+    }
+
+    @Override
+    public void close() {
+        invalidate();
         connections.forEach(HttpURLConnection::disconnect);
         connections.clear();
     }
