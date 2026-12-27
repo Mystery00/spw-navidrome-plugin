@@ -4,8 +4,8 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#092430">
-    <meta name="description" content="在 Salt Player for Windows 里连接 Navidrome，播放自己的音乐和歌单。含 95 秒中文演示、双栏版和封面墙版图文步骤、创建 SPW 本地歌单与常见问题。">
-    <title>SPW Navidrome 使用指南 · 从连接到播放</title>
+    <meta name="description" content="在 Salt Player for Windows 里连接 Navidrome，播放自己的音乐和歌单。含插件 0.1.2 的视频与图文步骤，介绍按原顺序创建 SPW 原生歌单的方法。">
+    <title>SPW Navidrome 0.1.2 使用指南 · 连接曲库与创建原生歌单</title>
     <link rel="stylesheet" href="guide.css">
 </head>
 <body id="top">
@@ -25,28 +25,28 @@
         </nav>
         <div class="wrap hero" id="video">
             <div>
-                <p class="eyebrow">SALT PLAYER FOR WINDOWS</p>
+                <p class="eyebrow">SPW NAVIDROME　/　0.1.2 使用指南</p>
                 <h1>在 SPW 里听<br><span>Navidrome 歌单</span></h1>
-                <p>连接你自己的音乐库，双击一首歌，就能用 SPW 的播放栏切歌、暂停和看歌词。</p>
+                <p>连接自己的音乐库，双击曲目直接播放。点击「创建歌单」，还能按原顺序把整张歌单放进 SPW。</p>
                 <a class="cta" href="https://steamcommunity.com/sharedfiles/filedetails/?id=3826194199">前往 Steam 创意工坊 <span aria-hidden="true">↗</span></a>
             </div>
             <figure class="film">
-                <video controls playsinline preload="metadata" poster="img/poster.png" width="1920" height="1080" aria-label="SPW Navidrome 中文操作演示" src="spw-navidrome.mp4">
-                    <track kind="subtitles" srclang="zh" label="简体中文" src="guide.zh.vtt">
-                    <a href="spw-navidrome.mp4">下载 MP4 视频</a>
+                <video controls playsinline preload="metadata" poster="img/cover-0.1.2.png" width="1920" height="1080" aria-label="SPW Navidrome 中文操作演示" src="spw-navidrome-0.1.2.mp4">
+                    <track kind="subtitles" srclang="zh" label="简体中文" src="guide-0.1.2.zh.vtt">
+                    <a href="spw-navidrome-0.1.2.mp4">下载 MP4 视频</a>
                 </video>
                 <figcaption>
-                    <span>01:35 · 中文画面字幕 · 无声演示</span>
-                    <a href="spw-navidrome.mp4" download>下载 MP4 ↓</a>
+                    <span>01:21 · 中文画面字幕 · 无声演示</span>
+                    <a href="spw-navidrome-0.1.2.mp4" download>下载 MP4 ↓</a>
                 </figcaption>
             </figure>
         </div>
         <div class="wrap chapters" aria-label="跳到视频章节">
-            <a href="spw-navidrome.mp4#t=4" data-time="4"><b>00:04</b>订阅启用</a>
-            <a href="spw-navidrome.mp4#t=17" data-time="17"><b>00:17</b>连接曲库</a>
-            <a href="spw-navidrome.mp4#t=35.5" data-time="35.5"><b>00:35</b>双栏播放</a>
-            <a href="spw-navidrome.mp4#t=50.5" data-time="50.5"><b>00:50</b>封面墙播放</a>
-            <a href="spw-navidrome.mp4#t=65.5" data-time="65.5"><b>01:05</b>创建歌单</a>
+            <a href="spw-navidrome-0.1.2.mp4#t=4" data-time="4"><b>00:04</b>订阅启用</a>
+            <a href="spw-navidrome-0.1.2.mp4#t=17" data-time="17"><b>00:17</b>连接曲库</a>
+            <a href="spw-navidrome-0.1.2.mp4#t=31" data-time="31"><b>00:31</b>在线听歌</a>
+            <a href="spw-navidrome-0.1.2.mp4#t=46" data-time="46"><b>00:46</b>创建歌单</a>
+            <a href="spw-navidrome-0.1.2.mp4#t=60" data-time="60"><b>01:00</b>核对顺序</a>
         </div>
     </header>
     <main class="wrap layout">
@@ -73,44 +73,39 @@
             </section>
             <section id="login">
                 <h2><span>02</span>连接服务器</h2>
-                <p>双栏版的连接表单在页面顶部，封面墙版在页面中央。两种界面都用 <strong>Navidrome 的账号</strong>登录，Steam 账号不能代替它。</p>
+                <p>在页面中央的登录卡片中填写 <strong>Navidrome 账号</strong>。请使用自己的服务器地址和密码。</p>
                 <ul>
                     <li><strong>服务器根地址</strong>填写你自己的地址，例如 <code>https://music.example.com</code>。如果服务部署在子路径，保留它，例如 <code>https://music.example.com/navidrome/</code>。不要追加 <code>/rest</code>。</li>
                     <li><strong>用户名和密码</strong>填写后点击<strong>连接并保存</strong>。建议使用 HTTPS。只有在可信局域网中连接 HTTP 服务时，才勾选允许 HTTP。</li>
-                    <li>看到专辑列表或封面墙，就表示已经连接。插件会在连接成功后保存信息，密码由当前 Windows 用户加密保护。</li>
+                    <li>看到专辑封面墙，就表示已经连接。插件会在连接成功后保存信息，密码由当前 Windows 用户加密保护。</li>
                 </ul>
-                <div class="pair">
-                    <figure>
-                        <a href="img/L01-login.png"><img src="img/L01-login.png" width="1650" height="930" alt="双栏版，账户与服务器连接表单位于页面上方"></a>
-                        <figcaption>双栏版 · 顶部表单</figcaption>
-                    </figure>
-                    <figure>
-                        <a href="img/01-login.png"><img src="img/01-login.png" width="1650" height="930" alt="封面墙版，中央登录卡片内的根地址、用户名、密码和连接并保存按钮"></a>
-                        <figcaption>封面墙版 · 中央登录卡片</figcaption>
-                    </figure>
-                </div>
+                <figure>
+                    <a href="img/01-login.png"><img src="img/01-login.png" width="1650" height="930" alt="登录卡片中的根地址、用户名、密码和连接并保存按钮"></a>
+                    <figcaption>依次填写三项信息，然后点击卡片底部的「连接并保存」。</figcaption>
+                </figure>
                 <p class="small">点击任一截图可查看大图。画面使用示例服务器、虚构账号和演示曲目。</p>
             </section>
             <section id="listen">
                 <h2><span>03</span>播放第一首歌</h2>
-                <p>根据你看到的界面选一种方法。<strong>只想听歌，做到这里就够了。</strong>无需扫描本地目录。</p>
-                <h3>左右双栏 <small>插件 0.1.0 · SPW 1.19.2 验证版本</small></h3>
-                <p>点击左上方的<strong>歌单</strong>，在左栏选一个歌单，双击右栏的一首歌。也可以先单击选中，再点右上角的<strong>播放选中</strong>。要从头听，点<strong>播放全部</strong>。</p>
+                <p>登录后默认显示最近添加的专辑。你可以切换到歌手、歌单或收藏，也可以在搜索框输入关键词后按 <kbd>Enter</kbd> 查找歌曲或专辑。</p>
                 <figure>
-                    <a href="img/L04-detail.png"><img loading="lazy" src="img/L04-detail.png" width="1650" height="930" alt="双栏版，左栏选中海边散步，右栏列出沿岸公路等三首歌曲，上方有播放全部和播放选中"></a>
-                    <figcaption>选中「海边散步」后，双击右侧的「沿岸公路」。</figcaption>
+                    <a href="img/02-albums.png"><img loading="lazy" src="img/02-albums.png" width="1650" height="930" alt="专辑封面墙，左上方是专辑、歌手、歌单和收藏，右侧是搜索栏"></a>
+                    <figcaption>从左上角切换到「歌单」。</figcaption>
                 </figure>
-                <h3>封面墙 <small>开发版界面 · SPW 1.20.0 验证版本</small></h3>
                 <p>点击顶部的<strong>歌单</strong>，再点封面进入详情。双击曲目，或单击后按 <kbd>Enter</kbd>。如果想从第一首听起，把鼠标移到封面上，点右下角的播放图标。</p>
                 <figure>
                     <a href="img/03-playlists.png"><img loading="lazy" src="img/03-playlists.png" width="1650" height="930" alt="封面墙版，顶部选中歌单，第一张帆船封面为海边散步"></a>
                     <figcaption>点击第一张帆船封面，即可进入歌单详情。</figcaption>
                 </figure>
-                <p>两个版本都可以输入关键词后按 <kbd>Enter</kbd> 搜索。看到「已提交 SPW 原生队列」后，在 <strong>SPW 原生播放栏</strong>暂停、切歌或拖动进度。封面和歌词取决于服务器提供的内容。</p>
+                <p>看到「已提交 SPW 原生队列」后，在 <strong>SPW 原生播放栏</strong>暂停、切歌或拖动进度。封面和歌词取决于服务器提供的内容。</p>
+                <figure>
+                    <a href="img/09-playing.png"><img loading="lazy" src="img/09-playing.png" width="1650" height="930" alt="歌单内第一首歌高亮，底部出现已提交 SPW 原生队列的提示"></a>
+                    <figcaption>只想在线听歌，做到这里就够了。无需导出文件或扫描目录。</figcaption>
+                </figure>
             </section>
             <section id="create">
-                <h2><span>04</span>创建 SPW 本地歌单</h2>
-                <p class="note"><strong>这一步可选。</strong>仅适用于 SPW 1.20.0 和带「创建歌单」按钮的开发版插件。0.1.0 没有此按钮，仍可按上一步直接听歌。</p>
+                <h2><span>04</span>创建 SPW 原生歌单</h2>
+                <p class="note"><strong>这一步可选。</strong>使用 SPW Navidrome 0.1.2 和 SPW 1.20.0。创建后，可以从 SPW 原生歌单进入，直接双击曲目播放。</p>
                 <ol>
                     <li>在 <strong>Navidrome → 歌单</strong> 中打开目标歌单。如果刚在服务器上调过顺序，先点<strong>刷新</strong>。</li>
                     <li>点击<strong>创建歌单</strong>，留在当前页等待完成。插件会自动生成或复用占位文件，按当前歌单的曲目顺序导入，无需先点「导出占位」或「复制路径」。</li>
@@ -150,7 +145,7 @@
                 </details>
                 <details>
                     <summary>怎样切换账户？会记录我听过的歌吗？</summary>
-                    <p>双栏版点「账户管理」，封面墙版点右上角用户名。需要移除本机保存的登录信息时，点击「退出并忘记」并确认。插件会向 Navidrome 发送正在播放和有效收听记录，服务器可能继续转发给已配置的服务。</p>
+                    <p>点击右上角的用户名，打开「账户与缓存」。需要移除本机保存的登录信息时，点击「退出并忘记」并确认。插件会向 Navidrome 发送正在播放和有效收听记录，服务器可能继续转发给已配置的服务。</p>
                 </details>
                 <p class="help">仍然无法使用？请到 <a href="https://github.com/Mystery00/spw-navidrome-plugin/issues">GitHub Issues</a> 提供插件版本、SPW 版本、安装渠道和脱敏错误。请勿上传密码、凭据文件、完整日志或带认证参数的链接。</p>
             </section>

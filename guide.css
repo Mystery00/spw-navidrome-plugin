@@ -285,16 +285,6 @@ kbd {
     background: #e9f0f1;
 }
 
-.pair {
-    display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    gap: 16px;
-}
-
-.pair figure {
-    margin: .6rem 0 0;
-}
-
 figure a:has(img) {
     display: block;
 }
@@ -390,10 +380,6 @@ footer span {
 
     .chapters b {
         display: inline;
-    }
-
-    .pair {
-        grid-template-columns: 1fr;
     }
 
     .film figcaption {
