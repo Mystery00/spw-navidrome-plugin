@@ -1,0 +1,452 @@
+:root {
+    color-scheme: light;
+    --ink: #092430;
+    --teal: #006656;
+    --mint: #83e8c5;
+    --border: #d9e4e3;
+    --grey: #516570;
+}
+
+* {
+    box-sizing: border-box;
+}
+
+body {
+    margin: 0;
+    background: #fcfdfb;
+    color: var(--ink);
+    font: 17px/1.85 system-ui, "Microsoft YaHei", "PingFang SC", sans-serif;
+    overflow-wrap: anywhere;
+}
+
+.wrap {
+    width: min(1176px, 90%);
+    margin: auto;
+}
+
+header,
+footer {
+    background: var(--ink);
+    color: #eaf5f5;
+}
+
+a {
+    color: var(--teal);
+    text-underline-offset: .24em;
+    text-decoration-thickness: 1px;
+}
+
+a:hover {
+    text-decoration-thickness: 2px;
+}
+
+:focus-visible {
+    outline: 3px solid #f5834e;
+    outline-offset: 5px;
+}
+
+header a,
+footer a {
+    color: var(--mint);
+}
+
+header nav,
+.links,
+.brand,
+.film figcaption,
+footer .wrap {
+    display: flex;
+    align-items: center;
+    gap: 1.7rem;
+}
+
+header nav {
+    justify-content: space-between;
+    padding-block: 26px;
+}
+
+.brand {
+    color: white;
+    font-size: 1.34rem;
+    font-weight: 730;
+    letter-spacing: -.03em;
+    gap: .7rem;
+    text-decoration: none;
+}
+
+.brand svg {
+    color: var(--mint);
+}
+
+.links a {
+    font-size: .95rem;
+    text-decoration: none;
+    color: #d2e8e8;
+}
+
+.links a:hover,
+.chapters a:hover {
+    color: var(--mint);
+}
+
+.hero {
+    display: grid;
+    grid-template-columns: 4fr 5fr;
+    gap: 5%;
+    align-items: center;
+    padding-block: 45px 60px;
+}
+
+.eyebrow {
+    color: var(--mint);
+    letter-spacing: .14em;
+    font-size: .81rem;
+    font-weight: bold;
+    margin: 0;
+}
+
+h1 {
+    font-size: clamp(2rem, 4.45vw, 3.85rem);
+    line-height: 1.23;
+    margin: .36em 0;
+    letter-spacing: -.05em;
+    color: white;
+}
+
+h1 span {
+    color: #fff6e5;
+}
+
+.hero p:not(.eyebrow) {
+    max-width: 25em;
+    color: #c2dad9;
+}
+
+.cta {
+    display: inline-flex;
+    align-items: center;
+    gap: 1.1em;
+    border-radius: 10px;
+    background: var(--mint);
+    color: var(--ink);
+    font-weight: bold;
+    padding: .56em 1.14em;
+    margin-top: .5em;
+    text-decoration: none;
+}
+
+.cta:hover {
+    background: #a6fadd;
+}
+
+figure {
+    margin: 1.5rem 0;
+}
+
+.film {
+    margin: 0;
+}
+
+video,
+img {
+    width: 100%;
+    height: auto;
+    display: block;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+}
+
+video {
+    border-color: #42717a;
+    background: var(--ink);
+    box-shadow: 0 22px 54px #0003;
+}
+
+.film figcaption {
+    justify-content: space-between;
+    gap: 1em;
+    color: #c2dad9;
+}
+
+.chapters {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    border-top: 1px solid #31515a;
+    padding-block: 1.4em 1.65em;
+}
+
+.chapters a {
+    text-decoration: none;
+    color: white;
+    font-size: 1rem;
+}
+
+.chapters b {
+    color: var(--mint);
+    font-size: .92em;
+    margin-right: .68em;
+    font-variant-numeric: tabular-nums;
+}
+
+.layout {
+    display: grid;
+    grid-template-columns: 210px minmax(0, 820px);
+    gap: 7%;
+    padding-block: 26px 80px;
+}
+
+aside nav {
+    position: sticky;
+    top: 2rem;
+    margin-top: 2.65rem;
+    display: grid;
+    gap: .7rem;
+    font-size: .98rem;
+}
+
+aside a {
+    text-decoration: none;
+    color: var(--grey);
+}
+
+aside a:hover {
+    color: var(--teal);
+    text-decoration: underline;
+}
+
+section {
+    padding: 2.3rem 0 2rem;
+    border-bottom: 1px solid var(--border);
+}
+
+section:last-child {
+    border: 0;
+}
+
+h2 {
+    display: flex;
+    align-items: baseline;
+    gap: .62em;
+    margin: 0 0 .8em;
+    line-height: 1.45;
+    font-size: clamp(1.52rem, 3vw, 2rem);
+}
+
+h2 span {
+    color: var(--teal);
+    font-size: .72em;
+    font-weight: 650;
+}
+
+h3 {
+    font-size: 1.25rem;
+    margin: 2rem 0 .45rem;
+}
+
+small,
+.small,
+figcaption {
+    font-size: .9rem;
+    font-weight: normal;
+    color: var(--grey);
+}
+
+small {
+    margin-left: .6em;
+}
+
+ol,
+ul {
+    padding-left: 1.6em;
+}
+
+li {
+    padding-left: .22em;
+    margin: .55em 0;
+}
+
+li::marker {
+    color: var(--teal);
+    font-weight: bold;
+}
+
+.note {
+    border-left: 4px solid #1f997f;
+    padding: .9em 1.2em;
+    margin: 1.65em 0 .5em;
+    background: #eaf6f0;
+}
+
+code,
+kbd {
+    padding: .18em .4em;
+    font-size: .9em;
+    border-radius: .3em;
+    background: #e9f0f1;
+}
+
+.pair {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 16px;
+}
+
+.pair figure {
+    margin: .6rem 0 0;
+}
+
+figure a:has(img) {
+    display: block;
+}
+
+img:hover {
+    border-color: var(--teal);
+    cursor: zoom-in;
+}
+
+figcaption {
+    margin-top: .6em;
+}
+
+details {
+    padding: .9em 0;
+    border-bottom: 1px solid var(--border);
+}
+
+summary {
+    cursor: pointer;
+    font-weight: 620;
+}
+
+summary::marker {
+    color: var(--teal);
+}
+
+.help {
+    margin-top: 2rem;
+}
+
+footer .wrap {
+    padding-block: 32px;
+    font-size: .94rem;
+    flex-wrap: wrap;
+}
+
+footer span {
+    margin-right: auto;
+}
+
+@media (max-width: 920px) {
+    .layout {
+        grid-template-columns: 1fr;
+        gap: 0;
+        padding-bottom: 28px;
+    }
+
+    aside {
+        display: none;
+    }
+
+    .chapters b {
+        display: block;
+    }
+
+    .hero {
+        grid-template-columns: 1fr;
+        gap: 2.5em;
+        padding-block: 1.4em 2em;
+    }
+
+    h1 {
+        font-size: clamp(2.25rem, 7vw, 3.4rem);
+    }
+}
+
+@media (max-width: 620px) {
+    body {
+        font-size: 16px;
+    }
+
+    header nav {
+        flex-wrap: wrap;
+        gap: .8rem;
+        padding-block: 1.2rem;
+    }
+
+    .links {
+        width: 100%;
+        justify-content: space-between;
+        gap: .5em;
+    }
+
+    .chapters {
+        grid-template-columns: repeat(2, 1fr);
+        gap: .9em .3em;
+    }
+
+    .chapters a {
+        font-size: .88rem;
+    }
+
+    .chapters b {
+        display: inline;
+    }
+
+    .pair {
+        grid-template-columns: 1fr;
+    }
+
+    .film figcaption {
+        font-size: .78rem;
+        flex-wrap: wrap;
+        gap: .35em;
+    }
+
+    small {
+        display: block;
+        margin: .2em 0 0;
+    }
+
+    footer .wrap {
+        gap: 1rem;
+    }
+
+    footer span {
+        width: 100%;
+    }
+}
+
+@media print {
+    header nav,
+    .film,
+    .chapters,
+    .cta,
+    aside,
+    footer {
+        display: none;
+    }
+
+    .hero,
+    .layout {
+        display: block;
+        padding: 0;
+    }
+
+    header,
+    h1,
+    h1 span,
+    .eyebrow,
+    .hero p:not(.eyebrow) {
+        background: white;
+        color: black;
+    }
+
+    figure,
+    li {
+        break-inside: avoid;
+    }
+
+    details::details-content {
+        content-visibility: visible;
+    }
+}
