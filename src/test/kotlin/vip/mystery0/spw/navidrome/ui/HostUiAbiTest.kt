@@ -12,6 +12,7 @@ import javax.imageio.ImageIO
 import kotlinx.coroutines.runBlocking
 import org.jetbrains.skia.Data
 import vip.mystery0.spw.navidrome.host.HostReflection
+import vip.mystery0.spw.navidrome.host.NativePlaylistImporter
 import vip.mystery0.spw.navidrome.host.StubCoverHook
 import vip.mystery0.spw.navidrome.host.StubMediaResolver
 import vip.mystery0.spw.navidrome.library.StubFlacWriter
@@ -29,6 +30,9 @@ object HostUiAbiTest {
             )
             .use { loader ->
                 val reflection = HostUiResolver.reflection(loader)
+                val importer = NativePlaylistImporter("1.20.0", reflection)
+                importer.verify()
+                check(runCatching { NativePlaylistImporter("unknown", reflection).verify() }.isFailure)
                 val config = HostUiResolver.configPage(reflection)
                 check(config.target.parameterCount == 5)
                 val ownRoute =

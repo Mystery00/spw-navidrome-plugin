@@ -4,15 +4,19 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import vip.mystery0.spw.navidrome.model.Models.Song;
 import vip.mystery0.spw.navidrome.net.Json;
@@ -23,6 +27,7 @@ public final class StubLibraryStore {
     private static final String INDEX_FILE = "index.json";
     private static final String TRACKS_DIR = "tracks";
     private static final String PLAYLISTS_DIR = "playlists";
+    private static final Pattern PERCENT_ESCAPE = Pattern.compile("%(?=[0-9A-Fa-f]{2})");
 
     public record Entry(
             String relativePath,
@@ -38,7 +43,16 @@ public final class StubLibraryStore {
         }
     }
 
-    public record ExportSummary(int exportedCount, int totalCount, Path rootDir, Path playlistFile) {}
+    /** 保留当次导出的绝对路径和顺序，不从共享目录或索引反推歌单。 */
+    public record ExportSummary(int totalCount, Path rootDir, Path playlistFile, List<Path> trackFiles) {
+        public ExportSummary {
+            trackFiles = List.copyOf(trackFiles);
+        }
+
+        public int exportedCount() {
+            return trackFiles.size();
+        }
+    }
 
     private final Path root;
     private final Map<String, Entry> byPath = new ConcurrentHashMap<>();
@@ -105,16 +119,23 @@ public final class StubLibraryStore {
             }
 
             String accountBucket = shortHash(accountIdentity);
-            int exported = 0;
+            boolean playlist = playlistName != null && !playlistName.isBlank();
+            Map<String, Integer> occurrences = new HashMap<>();
             for (Song song : songs) {
-                if (song == null || song.id().isBlank()) {
-                    continue;
+                if (song == null || song.id() == null || song.id().isBlank()) {
+                    throw new IllegalArgumentException("存在缺少标识的曲目，无法完整导出");
                 }
-                Path relative = relativeTrackPath(accountBucket, song);
+                // SPW 导入时按路径去重。同曲第 n 次出现使用稳定的独立文件，首份沿用原路径。
+                int occurrence = playlist ? occurrences.merge(song.id(), 1, Integer::sum) : 1;
+                Path relative = relativeTrackPath(accountBucket, song, occurrence);
                 Path target = resolveInsideRoot(relative);
                 Files.createDirectories(target.getParent());
                 byte[] flac = StubFlacWriter.encode(song);
-                atomicWrite(target, flac);
+                if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)
+                        || Files.size(target) != flac.length
+                        || !Arrays.equals(Files.readAllBytes(target), flac)) {
+                    atomicWrite(target, flac);
+                }
 
                 String relativePosix = relative.toString().replace('\\', '/');
                 Entry entry =
@@ -130,20 +151,15 @@ public final class StubLibraryStore {
                 merged.put(relativePosix, entry);
                 byPath.put(normalizeKey(target), entry);
                 exportedFiles.add(target);
-                exported++;
-            }
-
-            if (exported == 0) {
-                throw new IllegalArgumentException("没有有效的歌曲可导出");
             }
 
             Path playlistFile = null;
-            if (playlistName != null && !playlistName.isBlank()) {
+            if (playlist) {
                 playlistFile = writePlaylist(playlistName, exportedFiles, songs);
             }
 
             saveIndexLocked(new ArrayList<>(merged.values()));
-            return new ExportSummary(exported, byPath.size(), root, playlistFile);
+            return new ExportSummary(byPath.size(), root, playlistFile, exportedFiles);
         }
     }
 
@@ -196,7 +212,7 @@ public final class StubLibraryStore {
         return target;
     }
 
-    private Path relativeTrackPath(String accountBucket, Song song) {
+    private Path relativeTrackPath(String accountBucket, Song song, int occurrence) {
         String artistDir =
                 sanitizeSegment(
                         song.albumArtist().isBlank() ? song.artist() : song.albumArtist(),
@@ -211,7 +227,8 @@ public final class StubLibraryStore {
         }
         String titlePart = sanitizeSegment(song.title(), "Track", 48);
         String hash = shortHash(song.id());
-        String fileName = prefix + titlePart + " [" + hash + "].flac";
+        String suffix = occurrence == 1 ? "" : "-" + occurrence;
+        String fileName = prefix + titlePart + " [" + hash + "]" + suffix + ".flac";
         return Path.of(TRACKS_DIR, accountBucket, artistDir, albumDir, fileName);
     }
 
@@ -346,7 +363,8 @@ public final class StubLibraryStore {
                 || upper.matches("COM[1-9]|LPT[1-9]")) {
             return "_" + cleaned;
         }
-        return cleaned;
+        // SPW 1.20.0 导入时会把本地路径中的 %xx 当成转义符。只修改文件名，保留标签原文。
+        return PERCENT_ESCAPE.matcher(cleaned).replaceAll("％");
     }
 
     private static String jsonString(String value) {

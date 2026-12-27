@@ -22,6 +22,7 @@ import vip.mystery0.spw.navidrome.AppSession
 import vip.mystery0.spw.navidrome.NavidromePlugin
 import vip.mystery0.spw.navidrome.credentials.CredentialStore
 import vip.mystery0.spw.navidrome.host.NavidromePlaybackExtension
+import vip.mystery0.spw.navidrome.host.NativePlaylistImporter
 import vip.mystery0.spw.navidrome.host.StubCoverHook
 
 /** 仅追加本插件页面；在共享配置页之后绘制，避免争用替换槽位。 */
@@ -56,7 +57,8 @@ object NativeUiHost {
                     Panel,
                 )
             // 配置页注册成功后再恢复凭据；侧栏失败不撤销配置页。
-            state = NativeState(session, store)
+            val importer = NativePlaylistImporter(version, reflection)
+            state = NativeState(session, store, importer::create)
         } catch (t: Throwable) {
             uninstall()
             throw t

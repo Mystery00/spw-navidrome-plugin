@@ -27,8 +27,44 @@ public final class StubLibraryTest {
     public static void run() throws Exception {
         flacEncoding();
         storePersistenceAndSanitization();
+        orderedPlaylistExport();
         sessionStubResolverLifecycle();
         System.out.println("PASS stub library writer, store and resolver lifecycle");
+    }
+
+    private static void orderedPlaylistExport() throws Exception {
+        Path root = Files.createTempDirectory("navidrome-playlist-");
+        try {
+            StubLibraryStore store = new StubLibraryStore(root);
+            Song last = new Song("z", "Zulu", "B", "2", 9000, "");
+            Song first = new Song("a", "Alpha", "A", "1", 8000, "");
+            store.exportSongs(List.of(first), "another-account", null);
+            var songs = List.of(last, first, last);
+            var summary = store.exportSongs(songs, "current", "顺序");
+            var lines = Files.readAllLines(summary.playlistFile()).stream()
+                    .filter(line -> !line.startsWith("#"))
+                    .map(Path::of)
+                    .toList();
+            check(lines.size() == 3, "All occurrences must be exported");
+            check(lines.equals(summary.trackFiles()), "Native playlist order must match M3U8");
+            check(lines.stream().distinct().count() == 3, "SPW needs distinct paths for repeats");
+            for (int i = 0; i < lines.size(); i++) {
+                var entry = store.lookup(lines.get(i).toFile());
+                check(entry.songId().equals(songs.get(i).id()), "Server order lost");
+                check(entry.accountIdentity().equals("current"), "Foreign account in playlist");
+            }
+            var again = store.exportSongs(songs, "current", "顺序");
+            check(again.trackFiles().equals(lines), "Occurrence paths must be stable");
+            check(again.totalCount() == 4, "Repeated export must reuse the same paths");
+            Song encoded = new Song("percent", "99% %20", "A%2f", "%AF", 9000, "");
+            var special = store.exportSongs(List.of(encoded), "current", "percent");
+            var path = special.trackFiles().getFirst();
+            check(!path.toString().matches(".*%[a-fA-F0-9]{2}.*"), "SPW decodes percent escapes");
+            check(path.getFileName().toString().startsWith("99% "), "Literal percent was lost");
+            check(store.lookup(path.toFile()).title().equals(encoded.title()), "Title was changed");
+        } finally {
+            deleteTree(root);
+        }
     }
 
     private static void flacEncoding() throws Exception {

@@ -699,9 +699,9 @@ private fun Hero(s: NativeState, item: Models.Collection, wide: Boolean, locate:
             )
             LibraryText(item.name(), size = 22f, weight = FontWeight.Bold, lines = 2)
             LibraryText(info.joinToString(" · "), size = 13f, color = palette.subText, lines = 2)
-            Row(
-                Modifier.horizontalScroll(rememberScrollState()),
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 LibraryButton(
                     "播放全部",
@@ -713,10 +713,18 @@ private fun Hero(s: NativeState, item: Models.Collection, wide: Boolean, locate:
                 }
                 LibraryButton("刷新", LibraryIcon.Refresh, enabled = !s.busy, onClick = s::refresh)
                 LibraryButton(
-                    if (s.stubBusy) "导出中…" else "导出占位",
-                    enabled = !s.stubBusy && s.songs.isNotEmpty(),
+                    if (s.stubBusy && !s.creatingPlaylist) "导出中…" else "导出占位",
+                    enabled = !s.busy && !s.stubBusy && s.songs.isNotEmpty(),
                     onClick = s::exportNativeStubs,
                 )
+                if (s.mode == "playlist") {
+                    LibraryButton("复制路径", onClick = s::copyStubDirPath)
+                    LibraryButton(
+                        if (s.creatingPlaylist) "创建中…" else "创建歌单",
+                        enabled = !s.busy && !s.stubBusy && s.songs.isNotEmpty(),
+                        onClick = s::createNativePlaylist,
+                    )
+                }
                 if (locate != null) IconButton("定位当前曲目", LibraryIcon.Wave, onClick = locate)
             }
         }

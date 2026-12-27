@@ -7,6 +7,11 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import javax.swing.SwingUtilities
 import javax.swing.Timer
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import vip.mystery0.spw.navidrome.AppSession
 import vip.mystery0.spw.navidrome.credentials.CredentialStore
 import vip.mystery0.spw.navidrome.library.StubLibraryStore
@@ -54,7 +59,11 @@ private fun rootPage(mode: String): BrowserPage {
 }
 
 /** 主列表、详情和搜索各自保留数据；快捷播放和页面加载分别取消。 */
-class NativeState(val session: AppSession, private val store: CredentialStore) : AutoCloseable {
+class NativeState @JvmOverloads constructor(
+    val session: AppSession,
+    private val store: CredentialStore,
+    private val playlistImporter: (suspend (String, StubLibraryStore.ExportSummary) -> String)? = null,
+) : AutoCloseable {
     var address by mutableStateOf("")
     var username by mutableStateOf("")
     var password by mutableStateOf("")
@@ -88,6 +97,10 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
 
     var stubBusy by mutableStateOf(false)
         private set
+
+    private var playlistJob by mutableStateOf<Job?>(null)
+    val creatingPlaylist
+        get() = playlistJob != null
 
     val stubDirPath: String
         get() = session.stubRootDir().toString()
@@ -270,6 +283,11 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
     }
 
     private fun leavePage() {
+        playlistJob?.let {
+            it.cancel()
+            playlistJob = null
+            stubBusy = false
+        }
         pageRead = null
         requests.begin()
         request?.cancel(true)
@@ -303,6 +321,7 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
 
     private fun resetLibrary() {
         leavePage()
+        stubBusy = false
         cacheRequests.begin()
         cacheRequest?.cancel(true)
         cacheRequest = null
@@ -486,6 +505,59 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
         }
     }
 
+    /** 只把本次导出的有序快照交给宿主，避免共享目录中的其他歌单或账户混进来。 */
+    fun createNativePlaylist() {
+        if (closed || !connected || busy || stubBusy || mode != "playlist" || songs.isEmpty()) return
+        val name = collection?.name()?.trim().orEmpty()
+        val importer = playlistImporter
+        if (name.isBlank() || importer == null) {
+            showNotice("缺少歌单名称或当前 SPW 不支持创建歌单", true)
+            return
+        }
+        val job = Job()
+        val token = generation
+        playlistJob = job
+        stubBusy = true
+        fun finish(message: String, failed: Boolean) {
+            if (playlistJob !== job || closed) return
+            playlistJob = null
+            stubBusy = false
+            job.complete()
+            showNotice(message, failed)
+        }
+        session.exportStubs(
+            songs,
+            name,
+            { export ->
+                if (playlistJob !== job || closed) return@exportStubs
+                stubCount = export.totalCount()
+                CoroutineScope(Dispatchers.IO + job).launch {
+                    val created =
+                        try {
+                            importer(name, export)
+                        } catch (e: CancellationException) {
+                            if (!job.isActive) throw e
+                            null
+                        } catch (e: Exception) {
+                            System.err.println("[SPW Navidrome] Playlist import failed: " + e.javaClass.simpleName)
+                            null
+                        } catch (e: LinkageError) {
+                            System.err.println("[SPW Navidrome] Playlist import unavailable: " + e.javaClass.simpleName)
+                            null
+                        }
+                    updateAccount(token) {
+                        if (created == null) {
+                            finish("占位已导出，创建歌单失败。请检查 SPW 版本及占位文件是否可读", true)
+                        } else {
+                            finish("已创建 SPW 歌单「$created」，共 ${export.exportedCount()} 首", false)
+                        }
+                    }
+                }
+            },
+            { message -> finish(message, true) },
+        )
+    }
+
     fun clearNativeStubs() {
         if (closed || stubBusy) return
         stubBusy = true
@@ -511,7 +583,7 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
             Toolkit.getDefaultToolkit()
                 .systemClipboard
                 .setContents(StringSelection(stubDirPath), null)
-            showNotice("已复制占位目录路径；请在 SPW 音乐库添加该目录并刷新", false)
+            showNotice("已复制占位目录路径")
         } catch (e: Exception) {
             showNotice("复制路径失败：${stubDirPath}", true)
         }

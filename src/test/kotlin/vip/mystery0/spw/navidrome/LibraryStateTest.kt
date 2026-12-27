@@ -1,5 +1,6 @@
 package vip.mystery0.spw.navidrome
 
+import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -7,6 +8,8 @@ import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.swing.SwingUtilities
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import vip.mystery0.spw.navidrome.credentials.CredentialStore
 import vip.mystery0.spw.navidrome.host.HostAdapter
 import vip.mystery0.spw.navidrome.model.Models
@@ -115,6 +118,12 @@ object LibraryStateTest {
                 """"artists":{"index":[{"artist":[{"id":"p","name":"Singer","albumCount":1}]}]}"""
             }
             respond("getArtist") { """"artist":{"album":[${album("artist-album")}]}""" }
+            respond("getPlaylists") {
+                """"playlists":{"playlist":[{"id":"p1","name":"我的顺序","songCount":3}]}"""
+            }
+            respond("getPlaylist") {
+                """"playlist":{"entry":[${song("z")},${song("a")},${song("z")}]}"""
+            }
             respond("getStarred2") {
                 """"starred2":{"album":[${album("star")}],"song":[${song("fav")}]}"""
             }
@@ -127,7 +136,34 @@ object LibraryStateTest {
                 """"searchResult3":{"album":[$matches],"song":[$entries]}"""
             }
             AppSession(player, root.resolve("library-cache")).use { session ->
-                val state = edt { NativeState(session, store) }
+                val creations = CopyOnWriteArrayList<String>()
+                val imported = CompletableDeferred<Unit>()
+                val cancelled = CountDownLatch(1)
+                val state = edt {
+                    NativeState(session, store) { title, export ->
+                        check(!SwingUtilities.isEventDispatchThread())
+                        val files = export.trackFiles()
+                        check(files.size == 3 && files.distinct().size == 3)
+                        check(files.all {
+                            Files.isRegularFile(it) && it.startsWith(session.stubRootDir())
+                        })
+                        check(
+                            files.map { it.fileName.toString().substringBefore(" [") } ==
+                                listOf("Song z", "Song a", "Song z")
+                        )
+                        creations.add(title)
+                        imported.await()
+                        if (creations.size == 2) error("synthetic host error")
+                        if (creations.size == 3) {
+                            try {
+                                awaitCancellation()
+                            } finally {
+                                cancelled.countDown()
+                            }
+                        }
+                        "我的顺序 (2)"
+                    }
+                }
                 try {
                     await("empty credential store") { !state.restoring }
                     edt {
@@ -161,6 +197,8 @@ object LibraryStateTest {
                     }
                     await("album detail") { state.songs.firstOrNull()?.id() == "a50" }
                     edt {
+                        state.createNativePlaylist()
+                        check(!state.stubBusy && creations.isEmpty())
                         check(state.backLabel == "专辑")
                         state.back()
                         check(state.collections.size == 51 && state.scroll.index == 17)
@@ -257,6 +295,36 @@ object LibraryStateTest {
                         check(state.songs.size == 51 && state.selected == 2)
                         state.back()
                         check(state.mode == "starred" && state.starredAlbums)
+                        state.browse("playlists")
+                    }
+                    await("server playlists") { state.collections.singleOrNull()?.id() == "p1" }
+                    edt { state.open(state.collections.single()) }
+                    await("playlist entries") { state.songs.size == 3 }
+                    edt {
+                        state.createNativePlaylist()
+                        state.createNativePlaylist()
+                        check(state.stubBusy && state.creatingPlaylist)
+                    }
+                    await("one ordered playlist request") { creations.isNotEmpty() }
+                    check(creations.toList() == listOf("我的顺序"))
+                    imported.complete(Unit)
+                    await("native playlist result") { !state.stubBusy }
+                    edt {
+                        check(!state.error && state.status.contains("我的顺序 (2)"))
+                        check(state.stubCount == 3)
+                        state.createNativePlaylist()
+                    }
+                    await("playlist import error") { !state.stubBusy && state.error }
+                    edt {
+                        check(!state.status.contains("synthetic"))
+                        check(creations.size == 2)
+                        state.createNativePlaylist()
+                    }
+                    await("import before leaving") { creations.size == 3 }
+                    edt { state.back() }
+                    check(cancelled.await(3, TimeUnit.SECONDS))
+                    edt {
+                        check(state.mode == "playlists" && !state.stubBusy && state.status.isEmpty())
                         state.logout()
                         check(
                             state.playing == null &&
@@ -273,13 +341,14 @@ object LibraryStateTest {
                         !state.canForget && state.credentialStatus.contains("已忘记")
                     }
                 } finally {
+                    imported.complete(Unit)
                     release.countDown()
                     edt { state.close() }
                 }
             }
         }
         println(
-            "PASS library navigation, pagination, stale quick play, refresh and playback highlighting",
+            "PASS library navigation, playback highlighting, ordered playlist creation and cancellation",
         )
     }
 }
