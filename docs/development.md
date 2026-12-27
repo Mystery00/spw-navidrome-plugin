@@ -61,15 +61,24 @@ Java 回归可使用 JDK 21，不编译 Compose；额外传入 `-HostHome` 才�
 
 先完成独立构建和本机宿主构建，再检查安装、启停、重启后的登录恢复、深浅色切换，以及 MP3/FLAC 播放、切歌、拖动、封面和歌词。UI 显示播放中不能作为实际出声的证据。不能完成的验收项应在发布说明中明确。
 
-将包含工作流的待发布提交推送后，为该提交创建正式 tag：
+### 同步发布 GitHub 与 Steam
+
+1. 将 `project.json` 版本更新为本次版本，完成上述验证。核对本地提交、远端分支和已有标签。仅更改版本号、推送分支或更新工坊都不会触发 GitHub Release。
+2. 在 `main` 分支确认 `HEAD` 就是待发布提交，显式推送该提交和对应的版本标签。以下示例从项目元数据读取版本。
 
 ```powershell
-git tag v1.2.3
-git push origin v1.2.3
+$tag = 'v' + (Get-Content -Raw -Encoding UTF8 project.json | ConvertFrom-Json).version
+git tag $tag HEAD
+if ($LASTEXITCODE -ne 0) { throw 'Cannot create release tag' }
+git push --atomic origin HEAD:refs/heads/main "refs/tags/$tag"
 ```
 
-`v1.2.3` 仅为格式示例，替换为本次实际版本。工作流仅接受 `v主版本.次版本.修订版本`，不接受前导零、预发布或构建后缀。安装包文件名和清单版本取自 tag；`project.json` 的版本仅用于未指定 tag 的本机构建。可用 `--tag v1.2.3` 在本地验证版本覆盖。
+3. 在 GitHub Actions 核对该标签对应的构建和发布任务均成功，确认 Release 已公开，下载唯一的 `.spmod`。校验附件摘要、两份清单中的版本与插件标识，以及包内依赖隔离。
+4. 打开 SPW「创意工坊创作中心 → 已上传 Mod」，选择[已有的 SPW Navidrome 条目](https://steamcommunity.com/sharedfiles/filedetails/?id=3826194199)，点「更新 Mod」。使用上一步核对过的同一份安装包，填写本次更新说明，保留教程链接、预览图和视频。等待上传完成，避免新建重复条目。
+5. 分别检查 GitHub Release 的公开附件和工坊的改动说明、订阅包版本及教程入口。单侧成功时仅补齐另一侧，不移动已有标签。
+
+工作流仅接受 `v主版本.次版本.修订版本`，不接受前导零、预发布或构建后缀。安装包文件名和清单版本取自 tag，`project.json` 的版本用于未指定 tag 的本机构建。可用 `--tag v1.2.3` 在本地验证版本覆盖。
 
 [发布工作流](../.github/workflows/release.yml) 在 Windows runner 构建并上传产物，再在独立发布任务中创建 Release 草稿、上传 `.spmod`、公开 Release。仅发布任务有仓库写权限，使用内置 `GITHUB_TOKEN`，无需配置个人访问令牌。
 
-失败重跑可恢复草稿，已公开版本不会被覆盖；修复后发布新的 tag。GitHub Actions 不负责 Steam 创意工坊上传，后者使用相应 `.spmod` 及仓库内的工坊预览图（[16:9 横版](assets/workshop-preview-16x9.png)、[1:1 方版](assets/workshop-preview-1x1.png)）手动发布。
+失败重跑可恢复草稿，已公开版本不会被覆盖。需要替换已发布的安装包时，请发布新的 tag。GitHub Actions 不负责 Steam 创意工坊上传。更新预览图时可用仓库内的[16:9 横版](assets/workshop-preview-16x9.png)或[1:1 方版](assets/workshop-preview-1x1.png)。

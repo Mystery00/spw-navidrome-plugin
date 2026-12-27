@@ -115,7 +115,7 @@ public final class SubsonicClient implements AutoCloseable {
         c.setReadTimeout(15000);
         c.setInstanceFollowRedirects(false);
         c.setRequestProperty("Accept-Encoding", "identity");
-        c.setRequestProperty("User-Agent", "spw-navidrome/0.1.0");
+        c.setRequestProperty("User-Agent", "spw-navidrome");
         if (range != null) c.setRequestProperty("Range", range);
         synchronized (this) {
             if (closed) {
