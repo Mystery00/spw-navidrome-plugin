@@ -15,11 +15,19 @@ internal class NativePlaylistImporter(
     private val version: String,
     reflection: HostReflection,
 ) {
-    private val binding by lazy { Binding(reflection) }
+    private val binding by lazy { Binding(reflection, verifyOrder = version == "1.21.0") }
 
     fun verify() {
-        check(version == "1.20.0") { "Unsupported SPW playlist import version" }
+        check(version == "1.20.0" || version == "1.21.0") {
+            "Unsupported SPW playlist import version"
+        }
         binding
+    }
+
+    fun verifyPlan(plan: Any, tracks: List<*>) {
+        val b = binding
+        check(b.importable.invoke(plan) == tracks.size) { "Incomplete playlist import plan" }
+        b.order?.verify(plan, tracks)
     }
 
     suspend fun create(title: String, export: ExportSummary): String {
@@ -54,10 +62,10 @@ internal class NativePlaylistImporter(
             b.buildPlan.callSuspending(
                 service,
                 source,
-                b.playlist.newInstance(tracks),
+                b.playlist.newInstance(tracks.toMutableList()),
                 emptyMap<Int, File>(),
             )
-        check(b.importable.invoke(plan) == files.size) { "Incomplete playlist import plan" }
+        verifyPlan(plan, tracks)
         val actual = b.suggestedTitle.invoke(plan) as String
         check(actual.isNotBlank()) { "Missing playlist title" }
         currentCoroutineContext().ensureActive()
@@ -73,7 +81,7 @@ internal class NativePlaylistImporter(
             invoke(receiver, *args, continuation)
         }
 
-    private class Binding(reflection: HostReflection) {
+    private class Binding(reflection: HostReflection, verifyOrder: Boolean) {
         private val namespace = "com.xuncorp.voxzen.playlist.importer."
         private val service = reflection.type(namespace + "Foobar2000PlaylistImportService")
         private val plan = reflection.type(namespace + "Foobar2000PlaylistImportPlan")
@@ -103,6 +111,7 @@ internal class NativePlaylistImporter(
             )
         val buildPlan = operation("buildPlan", File::class.java, playlistType, Map::class.java)
         val commit = operation("import", plan, String::class.java)
+        val order: EntryOrder?
         val suggestedTitle: Method
         val importable: Method
         val imported: Method
@@ -151,15 +160,16 @@ internal class NativePlaylistImporter(
                 reflection.constructorParameterNames(result, 3) ==
                     listOf("playlistId", "importedCount", "skippedCount"),
             )
-            // 多个计数器签名相同，用合成样本的不同值唯一确定对应 getter。
+            // 计数和列表分别有多个同签名 getter，用不同的样本值和列表实例唯一确定。
             val empty = emptyList<Any>()
+            val sampleEntries = arrayListOf<Any>()
             val sample =
                 plan.constructors
                     .single { it.parameterCount == 11 }
                     .newInstance(
                         File("sample.fpl"),
                         "probe",
-                        empty,
+                        sampleEntries,
                         17,
                         5,
                         12,
@@ -169,6 +179,25 @@ internal class NativePlaylistImporter(
                         playlist.newInstance(empty),
                         emptyMap<Int, File>(),
                     )
+            // 仅 1.21.0 验证过条目结构，1.20.0 保留原有的计数检查。
+            order =
+                if (verifyOrder) {
+                    val entry = reflection.type(namespace + "Foobar2000PlaylistImportEntry")
+                    check(
+                        reflection.constructorParameterNames(entry, 6) ==
+                            listOf(
+                                "index",
+                                "title",
+                                "artist",
+                                "sourceLocation",
+                                "fplTrack",
+                                "status",
+                            ),
+                    )
+                    EntryOrder(entry, trackType, sample, sampleEntries)
+                } else {
+                    null
+                }
             suggestedTitle =
                 HostReflection.uniqueMethod(
                     plan,
@@ -217,5 +246,47 @@ internal class NativePlaylistImporter(
                 },
                 label,
             )
+    }
+
+    private class EntryOrder(
+        entry: Class<*>,
+        track: Class<*>,
+        sample: Any,
+        sampleEntries: List<*>,
+    ) {
+        private val entries =
+            HostReflection.uniqueMethod(
+                sample.javaClass,
+                {
+                    !Modifier.isStatic(it.modifiers) &&
+                        it.parameterCount == 0 &&
+                        it.returnType == List::class.java &&
+                        it.invoke(sample) === sampleEntries
+                },
+                "playlist entries",
+            )
+        private val entryTrack =
+            HostReflection.uniqueMethod(
+                entry,
+                {
+                    !Modifier.isStatic(it.modifiers) &&
+                        it.parameterCount == 0 &&
+                        it.returnType == track
+                },
+                "playlist entry track",
+            )
+
+        fun verify(plan: Any, tracks: List<*>) {
+            // 宿主按 entries 顺序写入，即使计数相同也要防止重排或重复歌曲的占位文件被替换。
+            val items = entries.invoke(plan) as List<*>
+            check(
+                items.size == tracks.size &&
+                    items.withIndex().all { (index, item) ->
+                        entryTrack.invoke(item) == tracks[index]
+                    },
+            ) {
+                "Unexpected playlist import order"
+            }
+        }
     }
 }

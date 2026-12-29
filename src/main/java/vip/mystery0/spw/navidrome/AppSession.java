@@ -101,10 +101,15 @@ public final class AppSession implements AutoCloseable {
         this.stubStore = Objects.requireNonNull(stubStore, "stubStore");
         this.stubResolver = createStubResolver();
         host.setStubResolver(stubResolver);
+        boolean restoringStubs = stubResolver.hasStubs();
         hostWorker.execute(
                 () -> {
                     try {
                         host.check();
+                        // 宿主可能先于自动登录恢复上次的原生队列，不能让它直接读取占位音频。
+                        if (restoringStubs && !closed) {
+                            host.ensureInterceptor();
+                        }
                         compatibility = "SPW 原生播放能力检查通过";
                     } catch (Exception | LinkageError e) {
                         compatibility = "原生播放不可用：" + safe(e);
@@ -129,6 +134,11 @@ public final class AppSession implements AutoCloseable {
 
     private StubMediaResolver createStubResolver() {
         return new StubMediaResolver() {
+            @Override
+            public boolean hasStubs() {
+                return stubStore.count() > 0;
+            }
+
             @Override
             public boolean ownsPath(String path) {
                 return stubStore.ownsPath(path);
@@ -600,13 +610,14 @@ public final class AppSession implements AutoCloseable {
         if (closed || epoch.get() != generation || client != candidate) {
             return false;
         }
-        queueGeneration = generation;
         try {
             host.ensureInterceptor();
+            // 仅允许已装好拦截器的会话提交队列或轮询原生播放器。
+            queueGeneration = generation;
             compatibility = "SPW 原生播放能力检查通过";
         } catch (Exception | LinkageError e) {
             // 保留只读浏览，明确告知用户原生播放尚不可用。
-            compatibility = "原生播放不可用：无法安装音频拦截器，请检查宿主版本并重新连接";
+            compatibility = "原生播放不可用：音频拦截器未就绪。请暂停播放，检查插件与 SPW 版本后重新连接";
             System.err.println(
                     "[SPW Navidrome] Stream interceptor install failed: "
                             + e.getClass().getSimpleName());
@@ -734,10 +745,14 @@ public final class AppSession implements AutoCloseable {
                                 || current != client
                                 || server != streams
                                 || !active.getAsBoolean()) return;
+                        if (queueGeneration != generation) {
+                            String reason = compatibility;
+                            deliver(generation, () -> status.accept(reason));
+                            return;
+                        }
                         try {
                             host.play(snapshot, index, current.identity(), server);
                             if (closed || epoch.get() != generation) return;
-                            queueGeneration = generation;
                             queueSongs.clear();
                             playbackSongs.clear();
                             playbackTracker.reset();

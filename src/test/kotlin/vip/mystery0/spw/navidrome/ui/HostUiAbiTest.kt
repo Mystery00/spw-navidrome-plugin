@@ -1,5 +1,6 @@
 package vip.mystery0.spw.navidrome.ui
 
+import com.xuncorp.spw.workshop.api.PlaybackExtensionPoint
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -9,10 +10,13 @@ import java.net.URLClassLoader
 import java.nio.file.Files
 import java.nio.file.Path
 import javax.imageio.ImageIO
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
 import kotlinx.coroutines.runBlocking
 import org.jetbrains.skia.Data
 import vip.mystery0.spw.navidrome.host.HostReflection
-import vip.mystery0.spw.navidrome.host.NativePlaylistImporter
+import vip.mystery0.spw.navidrome.host.NativePlaylistImporterTest
+import vip.mystery0.spw.navidrome.host.NavidromePlaybackExtension
 import vip.mystery0.spw.navidrome.host.StubCoverHook
 import vip.mystery0.spw.navidrome.host.StubMediaResolver
 import vip.mystery0.spw.navidrome.library.StubFlacWriter
@@ -30,9 +34,7 @@ object HostUiAbiTest {
             )
             .use { loader ->
                 val reflection = HostUiResolver.reflection(loader)
-                val importer = NativePlaylistImporter("1.20.0", reflection)
-                importer.verify()
-                check(runCatching { NativePlaylistImporter("unknown", reflection).verify() }.isFailure)
+                NativePlaylistImporterTest.verify(reflection)
                 val config = HostUiResolver.configPage(reflection)
                 check(config.target.parameterCount == 5)
                 val ownRoute =
@@ -142,18 +144,18 @@ object HostUiAbiTest {
                             "Vri path factory",
                         )
                     val vri = vriFactory.invoke(null, stubFile.toAbsolutePath().toString())
+                    val audioCoverType = reflection.type("com.xuncorp.voxzen.image.AudioCover")
+                    val parts = mutableListOf(vri, 1L, 2L, 0)
+                    if (coverBinding.cache != null) {
+                        val kind = reflection.type("com.xuncorp.voxzen.image.ArtworkKind")
+                        parts += kind.enumConstants.single { (it as Enum<*>).name == "Cover" }
+                    }
                     val audioCover =
-                        reflection
-                            .type("com.xuncorp.voxzen.image.AudioCover")
-                            .getConstructor(
-                                vriClass,
-                                Long::class.javaPrimitiveType,
-                                Long::class.javaPrimitiveType,
-                                Int::class.javaPrimitiveType,
-                            )
-                            .newInstance(vri, 1L, 2L, 0)
+                        audioCoverType.constructors
+                            .single { !it.isSynthetic }
+                            .newInstance(*parts.toTypedArray())
                     check(coverBinding.vri.get(audioCover) === vri)
-                    verifyCoverFetcher(coverBinding, audioCover, stubFile.toFile())
+                    verifyCoverFetcher(reflection, coverBinding, audioCover, stubFile.toFile())
                     val readAudioTag = parserClass.getMethod("readAudioTag", vriClass)
                     val tag = readAudioTag.invoke(tagParser, vri)
                     check(tag != null) { "Host TagParser returned null for stub FLAC" }
@@ -174,9 +176,17 @@ object HostUiAbiTest {
     }
 
     /** 使用宿主真实工厂，模拟没有磁盘缓存的 Coil 加载器，不接触用户的缓存目录。 */
-    private fun verifyCoverFetcher(binding: StubCoverHook.Binding, cover: Any, file: File) {
+    private fun verifyCoverFetcher(
+        reflection: HostReflection,
+        binding: StubCoverHook.Binding,
+        cover: Any,
+        file: File,
+    ) {
         val create = binding.factory
-        val factory = create.declaringClass.getConstructor().newInstance()
+        val factory =
+            if (binding.cache == null) {
+                create.declaringClass.getConstructor().newInstance()
+            } else StubCoverHook.encodedFactory(reflection)
         val (_, optionsClass, loaderClass) = create.parameterTypes
         val optionsConstructor =
             optionsClass.constructors.single { constructor ->
@@ -185,10 +195,27 @@ object HostUiAbiTest {
         // 显式指定磁盘键，工厂构造阶段无需访问文件系统或计算图片尺寸。
         val hostKey = "host:cover:200x200"
         val arguments =
-            optionsConstructor.parameterTypes.map { if (it == String::class.java) hostKey else null }
+            optionsConstructor.parameterTypes.map { parameter ->
+                when (parameter) {
+                    String::class.java -> hostKey
+                    reflection.type("coil3.request.CachePolicy") ->
+                        parameter.enumConstants.single { (it as Enum<*>).name == "ENABLED" }
+                    reflection.type("okio.FileSystem") -> parameter.getField("SYSTEM").get(null)
+                    else -> null
+                }
+            }
         val options = optionsConstructor.newInstance(*arguments.toTypedArray())
         val loader =
-            Proxy.newProxyInstance(loaderClass.classLoader, arrayOf(loaderClass)) { _, _, _ -> null }
+            Proxy.newProxyInstance(loaderClass.classLoader, arrayOf(loaderClass)) {
+                self,
+                method,
+                args ->
+                when (method.name) {
+                    "hashCode" -> System.identityHashCode(self)
+                    "equals" -> self === args?.firstOrNull()
+                    else -> null
+                }
+            }
         fun newFetcher(): Any = create.invoke(factory, cover, options, loader)
 
         val png =
@@ -214,8 +241,12 @@ object HostUiAbiTest {
 
                 override fun resolveStreamUrl(path: String): String? = null
 
-                override fun resolveLyrics(path: String): String? = null
+                override fun resolveLyrics(path: String): String {
+                    check(ownsPath(path))
+                    return "[00:01.00]Synthetic lyrics"
+                }
             }
+        verifyLyrics(reflection, resolver, file, binding.cache != null)
         StubCoverHook(binding.copy(log = {}), resolver).use { hook ->
             val inactive = newFetcher()
             val original = binding.reader.get(inactive)
@@ -236,14 +267,88 @@ object HostUiAbiTest {
             check(binding.diskKey.get(another) == adjusted)
             check(binding.reader.get(inactive) === original)
 
-            @Suppress("UNCHECKED_CAST")
-            val read = binding.reader.get(fetcher) as suspend (Any) -> Data
-            runBlocking {
-                read(binding.vri.get(cover)).use { data ->
-                    check(data.bytes.contentEquals(png))
+            if (binding.cache != null) {
+                runBlocking {
+                    check(fetchBytes(reflection, fetcher).contentEquals(png))
+                    active = false
+                    check(runCatching { fetchBytes(reflection, another) }.isFailure)
+                }
+            } else {
+                @Suppress("UNCHECKED_CAST")
+                val read = binding.reader.get(fetcher) as suspend (Any) -> Data
+                runBlocking {
+                    read(binding.vri.get(cover)).use { data ->
+                        check(data.bytes.contentEquals(png))
+                    }
                 }
             }
             check(reads == 1)
+        }
+    }
+
+    /** 真实宿主扩展点须优先采用占位歌词，对普通文件和已解绑会话保留宿主默认行为。 */
+    private fun verifyLyrics(
+        reflection: HostReflection,
+        resolver: StubMediaResolver,
+        file: File,
+        useLoader: Boolean,
+    ) {
+        val extension = NavidromePlaybackExtension()
+        val item =
+            PlaybackExtensionPoint.MediaItem("Title", "Artist", "Album", "Artist", file.path, "abi")
+        val hostLoad =
+            if (useLoader) {
+                HostReflection.uniqueMethod(
+                    reflection.type("com.xuncorp.voxzen.service.PlaybackLyricsSourcesKt"),
+                    { m ->
+                        Modifier.isStatic(m.modifiers) &&
+                            m.parameterCount == 6 &&
+                            m.parameterTypes.first() == item.javaClass &&
+                            m.parameterTypes.last() == Continuation::class.java
+                    },
+                    "playback extension lyrics loader",
+                )
+            } else null
+        fun load(media: PlaybackExtensionPoint.MediaItem): String? {
+            if (hostLoad == null) return extension.onBeforeLoadLyrics(media)
+            val extensions = { listOf(extension) }
+            val report = { _: String, cause: Throwable -> throw cause }
+            val decode = { text: String -> text }
+            val fallback = { null }
+            return runBlocking {
+                suspendCoroutineUninterceptedOrReturn {
+                    hostLoad.invoke(null, media, extensions, report, decode, fallback, it)
+                }
+            }
+        }
+        NavidromePlaybackExtension.bind(resolver)
+        try {
+            check(load(item) == "[00:01.00]Synthetic lyrics")
+            check(load(item.copy(path = file.path + ".other")) == null)
+        } finally {
+            NavidromePlaybackExtension.bind(null)
+        }
+        check(load(item) == null)
+    }
+
+    /** 实际调用 Coil 的挂起入口，读回宿主返回的编码图片。 */
+    private suspend fun fetchBytes(reflection: HostReflection, fetcher: Any): ByteArray {
+        val fetch =
+            reflection.type("coil3.fetch.Fetcher").getMethod("fetch", Continuation::class.java)
+        val result = suspendCoroutineUninterceptedOrReturn<Any> { fetch.invoke(fetcher, it) }
+        fun property(owner: Class<*>, receiver: Any, type: String) =
+            HostReflection.uniqueMethod(
+                    owner,
+                    { m -> m.parameterCount == 0 && m.returnType == reflection.type(type) },
+                    "encoded cover source",
+                )
+                .invoke(receiver)
+        val source = property(result.javaClass, result, "coil3.decode.ImageSource")
+        return (source as AutoCloseable).use {
+            val buffer =
+                property(reflection.type("coil3.decode.ImageSource"), source, "okio.BufferedSource")
+            reflection.type("okio.BufferedSource").getMethod("readByteArray").invoke(buffer)
+                as ByteArray
         }
     }
 }

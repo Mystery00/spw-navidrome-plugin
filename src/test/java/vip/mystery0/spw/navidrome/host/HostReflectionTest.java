@@ -5,6 +5,7 @@ public final class HostReflectionTest {
     static final class CoverMonitor {
         Object image;
         String source;
+        boolean resized = true;
     }
 
     static final class OldCoverApi {
@@ -20,14 +21,85 @@ public final class HostReflectionTest {
         }
     }
 
+    static final class TieredCoverApi {
+        static void c(CoverMonitor monitor, Object image, String source, boolean resized) {
+            monitor.image = image;
+            monitor.source = source;
+            monitor.resized = resized;
+        }
+    }
+
     static final class AmbiguousCoverApi {
         static void a(CoverMonitor monitor, Object image) {}
 
         static void b(CoverMonitor monitor, Object image, String source) {}
     }
 
+    static final class TestMutex {
+        Object owner;
+
+        public boolean tryLock(Object token) {
+            if (owner != null) return false;
+            owner = token;
+            return true;
+        }
+
+        public void unlock(Object token) {
+            if (owner != token) throw new AssertionError("Wrong lock owner");
+            owner = null;
+        }
+    }
+
+    private static void coverLocks() throws Exception {
+        var mutex = new TestMutex();
+        var lock =
+                new NativePresentation.CoverLock(
+                        TestMutex.class.getMethod("tryLock", Object.class),
+                        TestMutex.class.getMethod("unlock", Object.class));
+        Object host = new Object();
+        mutex.tryLock(host);
+        if (lock.run(
+                mutex,
+                () -> {
+                    throw new AssertionError("Busy host lock entered");
+                })) throw new AssertionError("Busy host lock accepted");
+        mutex.unlock(host);
+        try {
+            lock.run(
+                    mutex,
+                    () -> {
+                        throw new java.io.IOException("Simulated cover error");
+                    });
+            throw new AssertionError("Cover failure ignored");
+        } catch (java.io.IOException expected) {
+        }
+        if (mutex.owner != null || !lock.run(mutex, () -> mutex.owner == lock)) {
+            throw new AssertionError("Failed to release or reacquire cover lock");
+        }
+        var legacy = new NativePresentation.CoverLock(null, null);
+        if (!legacy.run(mutex, () -> Thread.holdsLock(mutex))) {
+            throw new AssertionError("Legacy cover lock missing");
+        }
+    }
+
     private static void coverEvents() throws Exception {
         CoverMonitor monitor = new CoverMonitor();
+        var source =
+                new NativePresentation.CoverSource(CoverMonitor.class.getDeclaredField("source"));
+        monitor.source = "stub";
+        if (!source.pause(monitor, "stub", false)
+                || monitor.source != null
+                || !source.pause(monitor, "stub", true)) {
+            throw new AssertionError("Local cover re-decode still active");
+        }
+        source.restore(monitor);
+        if (!"stub".equals(monitor.source)) throw new AssertionError("Lost original cover source");
+        source.pause(monitor, "stub", false);
+        monitor.source = "other";
+        source.restore(monitor);
+        if (source.pause(monitor, "stub", false) || !"other".equals(monitor.source)) {
+            throw new AssertionError("New cover source overwritten");
+        }
         Object image = new Object();
         var old =
                 NativePresentation.CoverUpdate.resolve(
@@ -44,6 +116,17 @@ public final class HostReflectionTest {
         tagged.publish(monitor, null, "second");
         if (monitor.image != null || !"second".equals(monitor.source)) {
             throw new AssertionError("Cover withdrawal must retain its native media ID");
+        }
+        var tiered =
+                NativePresentation.CoverUpdate.resolve(
+                        TieredCoverApi.class, CoverMonitor.class, Object.class);
+        tiered.publish(monitor, image, "third");
+        if (monitor.image != image || !"third".equals(monitor.source) || monitor.resized) {
+            throw new AssertionError("New cover must have its own artwork key");
+        }
+        tiered.publish(monitor, null, "third");
+        if (monitor.image != null || !"third".equals(monitor.source) || monitor.resized) {
+            throw new AssertionError("Cover withdrawal must not resize the previous artwork");
         }
         try {
             NativePresentation.CoverUpdate.resolve(
@@ -158,6 +241,7 @@ public final class HostReflectionTest {
 
     public static void run() throws Exception {
         coverEvents();
+        coverLocks();
         fullDescriptor();
         var file = ClassFile.read(Renamed.class);
         var getter =

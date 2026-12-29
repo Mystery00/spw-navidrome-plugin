@@ -275,6 +275,7 @@ def verify_packaged_abi(jdk, host_home, artifact):
                 "-ea",
                 "--enable-native-access=ALL-UNNAMED",
                 f"-Dskiko.library.path={host.parent}",
+                f"-Djava.library.path={host.parent.parent / 'runtime' / 'bin'}",
                 "-cp",
                 classpath + os.pathsep + str(host),
                 "vip.mystery0.spw.navidrome.ui.HostUiAbiTest",

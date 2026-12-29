@@ -23,6 +23,11 @@ public interface StubMediaResolver {
         }
     }
 
+    /** 只读内存索引，供宿主在恢复连接之前决定是否保护占位曲目。 */
+    default boolean hasStubs() {
+        return false;
+    }
+
     boolean ownsPath(String path);
 
     boolean ownsFile(File file);

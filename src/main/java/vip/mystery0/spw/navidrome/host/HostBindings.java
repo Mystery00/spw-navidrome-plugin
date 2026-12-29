@@ -18,12 +18,17 @@ public final class HostBindings {
             createStream;
     final Field playbackSourceHolder;
     final Field playbackSource;
-    final NativePresentation.Bindings presentation;
-    final Field loadedJob, refreshedJob;
-    final Method jobCompleted, interceptStream, setQueue, prepare, play, stop, removeItems;
+    final Metadata metadata;
+    final Method interceptStream, setQueue, prepare, play, stop, removeItems;
     final Object rangeFactory, streamOwner;
     final Method boxResult, createFailure, exceptionOrNull;
     final List<Holder> holders;
+
+    record Metadata(
+            Field loadedJob,
+            Field refreshedJob,
+            Method jobCompleted,
+            NativePresentation.Bindings presentation) {}
 
     record Holder(Field holder, Field nestedHolder, Field list) {
         Object instance(Object player) throws IllegalAccessException {
@@ -37,6 +42,14 @@ public final class HostBindings {
     }
 
     HostBindings(ClassLoader loader) throws Exception {
+        this(loader, true);
+    }
+
+    static HostBindings forPlayback(ClassLoader loader) throws Exception {
+        return new HostBindings(loader, false);
+    }
+
+    private HostBindings(ClassLoader loader, boolean requireMetadata) throws Exception {
         service = Class.forName("com.xuncorp.voxzen.service.PlaybackService", false, loader);
         reflection = new HostReflection(loader, service);
         item = reflection.type("com.xuncorp.pisces.PiscesMediaItem");
@@ -93,6 +106,15 @@ public final class HostBindings {
         for (Object value : state.getEnumConstants()) states.add(((Enum<?>) value).name());
         if (!states.containsAll(List.of("Ready", "Ended", "Idle")))
             throw new ReflectiveOperationException("Unsupported player states");
+        // 1.21 把进度回调交给独立时钟。两版回调仍在服务中，且都可能读取远程播放。
+        if (usesLyricsClock(reflection.classFile(service).metadataStrings())) {
+            Class<?> clock = reflection.type("com.xuncorp.voxzen.service.PlaybackLyricsClock");
+            instanceField(service, clock);
+            if (!reflection.classFile(clock).metadataStrings().contains("onGetCurrentProgress"))
+                throw new ReflectiveOperationException("Missing lyrics clock progress callback");
+        } else {
+            service.getDeclaredField("lyricsEmitter");
+        }
         // 歌词可由远程播放驱动，收听计时必须读取当前本机播放器。
         boolean separateSources =
                 reflection.classFile(player).metadataStrings().contains("playbackSources");
@@ -239,13 +261,32 @@ public final class HostBindings {
         stop = controller.getMethod("stop");
         removeItems =
                 controller.getMethod("removeMediaItems", Array.newInstance(item, 0).getClass());
-        Class<?> job = reflection.type("kotlinx.coroutines.Job");
-        loadedJob = jobField("onLoadedJob", job);
-        refreshedJob = jobField("onCurrentMediaItemDataRefreshedJob", job);
-        jobCompleted = job.getMethod("isCompleted");
-        for (String name : List.of("imageBitmapOwner", "imageBitmapOwnerLock", "lyricsEmitter"))
-            service.getDeclaredField(name);
-        presentation = new NativePresentation.Bindings(reflection, service);
+        metadata = resolveMetadata(requireMetadata);
+    }
+
+    // 实际播放允许单独停用元数据发布，安装包兼容性检查仍须验证全部入口。
+    private Metadata resolveMetadata(boolean required) throws Exception {
+        try {
+            Class<?> job = reflection.type("kotlinx.coroutines.Job");
+            return new Metadata(
+                    jobField("onLoadedJob", job),
+                    jobField("onCurrentMediaItemDataRefreshedJob", job),
+                    job.getMethod("isCompleted"),
+                    new NativePresentation.Bindings(reflection, service));
+        } catch (Exception | LinkageError failure) {
+            if (required) throw failure;
+            System.err.println(
+                    "[SPW Navidrome] Native metadata disabled: "
+                            + failure.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    static boolean usesLyricsClock(List<String> metadata) throws ReflectiveOperationException {
+        boolean clock = metadata.contains("lyricsClock");
+        if (clock == metadata.contains("lyricsEmitter"))
+            throw new ReflectiveOperationException("Expected unique lyrics timing metadata");
+        return clock;
     }
 
     private static Field instanceField(Class<?> owner, Class<?> type)
@@ -314,8 +355,7 @@ public final class HostBindings {
 
     private Method playbackCallback(Class<?> returns) throws Exception {
         String semantic = returns == long.class ? "getPosition" : "getIsPlaying";
-        if (!reflection.classFile(service).metadataStrings().contains("lyricsEmitter")
-                || !reflection.classFile(basePlayer).metadataStrings().contains(semantic))
+        if (!reflection.classFile(basePlayer).metadataStrings().contains(semantic))
             throw new ReflectiveOperationException("Missing playback callback metadata");
         Method lambda =
                 HostReflection.uniqueMethod(

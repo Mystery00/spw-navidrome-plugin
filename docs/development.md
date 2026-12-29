@@ -63,6 +63,8 @@ Java 回归可使用 JDK 21，不编译 Compose；额外传入 `-HostHome` 才�
 
 ### 同步发布 GitHub 与 Steam
 
+SPW 的创作中心默认隐藏。需要通过界面发布时，按[官方发布说明](https://saltplayer.com/workshop/publishing)在 Steam 的 SPW 启动选项中添加 `--workshop-publisher`，下次从 Steam 启动后检查「创意工坊」页面。日常订阅和使用插件无需添加此参数。
+
 1. 将 `project.json` 版本更新为本次版本，完成上述验证。核对本地提交、远端分支和已有标签。仅更改版本号、推送分支或更新工坊都不会触发 GitHub Release。
 2. 在 `main` 分支确认 `HEAD` 就是待发布提交，显式推送该提交和对应的版本标签。以下示例从项目元数据读取版本。
 

@@ -104,12 +104,12 @@ public final class ReflectiveHost implements HostAdapter {
     @Override
     public void check() throws Exception {
         if (controller != null) return;
-        HostBindings bindings = new HostBindings(loader);
+        HostBindings bindings = HostBindings.forPlayback(loader);
         itemType = bindings.item;
         itemConstructor = bindings.itemConstructor;
         location = bindings.location;
         itemId = bindings.itemId;
-        lyricsLoad = bindings.presentation.load;
+        lyricsLoad = bindings.metadata == null ? null : bindings.metadata.presentation().load;
         interceptorType = bindings.interceptor;
         Class<?> ctrl = bindings.controller;
         Object activeController = ctrl.getField("INSTANCE").get(null);
@@ -142,7 +142,7 @@ public final class ReflectiveHost implements HostAdapter {
         this.bindings = bindings;
         streamLog = diagnosticLog(bindings.reflection);
         controller = activeController;
-        System.out.println("[SPW Navidrome] Dynamic host capabilities verified: " + version);
+        System.out.println("[SPW Navidrome] Native playback bindings verified: " + version);
     }
 
     /** 桌面端没有控制台。只写处理阶段和异常类型，不传递路径、URL 或异常对象。 */
@@ -176,12 +176,12 @@ public final class ReflectiveHost implements HostAdapter {
         if (controller == null) {
             check();
         }
-        installProxy();
+        installProxy(bindings);
     }
 
-    private void installProxy() throws Exception {
+    Object installProxy(HostBindings bindings) throws Exception {
         if (proxy != null) {
-            return;
+            return proxy;
         }
         proxy = streamInterceptor(bindings);
         try {
@@ -191,6 +191,7 @@ public final class ReflectiveHost implements HostAdapter {
                 s.field.set(s.holder, copy);
             }
             streamLog.accept("Stream interceptor installed");
+            return proxy;
         } catch (Exception e) {
             streamLog.accept("Stream interceptor install failed: " + e.getClass().getSimpleName());
             removeProxy();
@@ -207,7 +208,7 @@ public final class ReflectiveHost implements HostAdapter {
         if (controller == null) check();
         server.requireActive();
         streams = server;
-        installProxy();
+        installProxy(bindings);
         List<Object> items = new ArrayList<>();
         for (Song song : songs)
             items.add(
@@ -234,7 +235,6 @@ public final class ReflectiveHost implements HostAdapter {
     }
 
     Object streamInterceptor(HostBindings bindings) {
-        StubPlayback session = stubPlayback;
         return Proxy.newProxyInstance(
                 bindings.interceptor.getClassLoader(),
                 new Class<?>[] {bindings.interceptor},
@@ -259,6 +259,8 @@ public final class ReflectiveHost implements HostAdapter {
                     if (!m.equals(bindings.interceptStream))
                         throw new UnsupportedOperationException(m.toString());
                     if (closed) return null;
+                    // 代理可跨账户保留。解析前固定本次开流代次，切号时旧结果不能重新认领。
+                    StubPlayback session = stubPlayback;
                     String url = (String) bindings.location.invoke(args[1]);
                     boolean complete = (long) args[2] == 0L && (long) args[3] == 0L;
                     LoopbackServer active = streams;
@@ -333,7 +335,7 @@ public final class ReflectiveHost implements HostAdapter {
 
     @Override
     public String currentLocation() throws Exception {
-        if (closed || controller == null) return null;
+        if (closed || controller == null || bindings.metadata == null) return null;
         Object item = currentItem.invoke(player);
         if (item == null) return null;
         String url = (String) location.invoke(item);
@@ -349,13 +351,14 @@ public final class ReflectiveHost implements HostAdapter {
             }
         }
         // 等宿主本轮封面/歌词加载结束，避免随后被默认空值覆盖。
-        if (!completed(bindings.loadedJob) || !completed(bindings.refreshedJob)) return null;
+        if (!completed(bindings.metadata.loadedJob())
+                || !completed(bindings.metadata.refreshedJob())) return null;
         return !direct || lyricsLoad == null || lyricsLoad.ready(service, item) ? url : null;
     }
 
     private boolean completed(Field field) throws Exception {
         Object job = field.get(service);
-        return job == null || (boolean) bindings.jobCompleted.invoke(job);
+        return job == null || (boolean) bindings.metadata.jobCompleted().invoke(job);
     }
 
     @Override
@@ -376,12 +379,12 @@ public final class ReflectiveHost implements HostAdapter {
 
     @Override
     public Object metadataRevision() throws Exception {
-        if (controller == null) return null;
+        if (controller == null || bindings.metadata == null) return null;
         Object item = currentItem.invoke(player);
         return new Revision(
                 item,
-                bindings.loadedJob.get(service),
-                bindings.refreshedJob.get(service),
+                bindings.metadata.loadedJob().get(service),
+                bindings.metadata.refreshedJob().get(service),
                 lyricsLoad == null || stubPlayback.owns(item) ? null : lyricsLoad.job(service));
     }
 
@@ -407,7 +410,8 @@ public final class ReflectiveHost implements HostAdapter {
             }
         }
         if (presentation == null)
-            presentation = new NativePresentation(loader, service, bindings.presentation);
+            presentation =
+                    new NativePresentation(loader, service, bindings.metadata.presentation());
         long generation = metadataEpoch.get();
         NativePresentation target = presentation;
         boolean coverOnly = stubPlayback.owns(((Revision) revision).item);
@@ -497,7 +501,11 @@ public final class ReflectiveHost implements HostAdapter {
             stubPlayback = new StubPlayback();
             streams = null;
             ownedItems.clear();
-            if (proxy != null) removeProxy();
+            // 离线时也要拦住已入库的占位文件，避免宿主读到短静音后自动播放下一首。
+            StubMediaResolver resolver = stubResolver;
+            if (proxy != null && (closed || resolver == null || !resolver.hasStubs())) {
+                removeProxy();
+            }
         }
     }
 

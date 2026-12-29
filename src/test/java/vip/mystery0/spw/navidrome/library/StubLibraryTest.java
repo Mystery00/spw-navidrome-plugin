@@ -236,15 +236,17 @@ public final class StubLibraryTest {
                     public void close() {}
                 };
 
+        String addr = "http://127.0.0.1:" + server.getAddress().getPort();
+        String identity = vip.mystery0.spw.navidrome.net.SubsonicClient.hash(addr + "/\nuser1");
+        Song withCover = new Song("id-1", "One", "Art", "Alb", 120_000L, "cov-1");
+        Song noCover = new Song("id-2", "Two", "Art", "Alb", 120_000L, "");
+        var summary = store.exportSongs(List.of(withCover, noCover), identity, "test");
         try (AppSession session = new AppSession(host, root.resolve("cache"), store)) {
             StubMediaResolver resolver = session.stubResolver();
-            String addr = "http://127.0.0.1:" + server.getAddress().getPort();
-            String identity =
-                    vip.mystery0.spw.navidrome.net.SubsonicClient.hash(addr + "/\nuser1");
-
-            Song withCover = new Song("id-1", "One", "Art", "Alb", 120_000L, "cov-1");
-            Song noCover = new Song("id-2", "Two", "Art", "Alb", 120_000L, "");
-            var summary = store.exportSongs(List.of(withCover, noCover), identity, "test");
+            check(resolver.hasStubs(), "Existing stub index must be visible before login");
+            check(
+                    installing.await(5, TimeUnit.SECONDS),
+                    "Offline stub protection must start before login");
             List<String> paths =
                     Files.readString(summary.playlistFile(), StandardCharsets.UTF_8)
                             .lines()
@@ -286,7 +288,6 @@ public final class StubLibraryTest {
                         connected.countDown();
                     });
             try {
-                check(installing.await(5, TimeUnit.SECONDS), "Interceptor installation started");
                 check(
                         !connected.await(300, TimeUnit.MILLISECONDS),
                         "Restored stubs were advertised before the interceptor was ready");

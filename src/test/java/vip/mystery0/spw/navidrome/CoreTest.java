@@ -24,6 +24,7 @@ public final class CoreTest {
         }
         streaming();
         lifecycle();
+        PlaybackReadinessTest.run();
         interceptorRemoval();
         lyrics();
         nativeMetadata();

@@ -11,9 +11,53 @@ final class NativePresentation {
         boolean check() throws Exception;
     }
 
+    /** 旧宿主用 JVM 监视器；新宿主发布时试锁，避免主线程等待后台解码。 */
+    record CoverLock(Method tryLock, Method unlock) {
+        boolean run(Object lock, Current action) throws Exception {
+            if (tryLock == null) {
+                synchronized (lock) {
+                    return action.check();
+                }
+            }
+            if (!(boolean) tryLock.invoke(lock, this)) return false;
+            try {
+                return action.check();
+            } finally {
+                unlock.invoke(lock, this);
+            }
+        }
+    }
+
+    /** 1.21 的本地重解码会把占位文件的空封面重新发布。只在本插件持有图片时暂停它。 */
+    static final class CoverSource {
+        private final Field id;
+        private String paused;
+
+        CoverSource(Field id) {
+            this.id = id;
+        }
+
+        boolean pause(Object service, String sourceId, boolean replacingOurs) throws Exception {
+            if (id == null) return true;
+            String local = (String) id.get(service);
+            if (local != null && !local.equals(sourceId)) return false;
+            if (local != null) id.set(service, null);
+            if (!replacingOurs || local != null || !java.util.Objects.equals(paused, sourceId)) {
+                paused = local;
+            }
+            return true;
+        }
+
+        void restore(Object service) throws Exception {
+            if (paused != null && id.get(service) == null) id.set(service, paused);
+            paused = null;
+        }
+    }
+
     private final ClassLoader loader;
     private final Object service, monitor, cache, lock;
     private final Field imageOwner;
+    private final CoverSource coverSource;
     private final Class<?> ownerType, monitorType;
     private final Method sourceChanged;
     private final CoverUpdate updateImage;
@@ -25,7 +69,7 @@ final class NativePresentation {
     private final LyricsBindings lyrics;
     private final Field emitterField;
 
-    /** 1.20 的封面事件携带宿主媒体 ID；旧宿主只接收图片。 */
+    /** 1.20 起封面事件携带媒体 ID，1.21 还区分新封面和同一封面的分辨率调整。 */
     static record CoverUpdate(Method method, boolean tagged) {
         static CoverUpdate resolve(Class<?> api, Class<?> monitor, Class<?> owner)
                 throws ReflectiveOperationException {
@@ -42,13 +86,28 @@ final class NativePresentation {
                                                             m.getParameterTypes(),
                                                             new Class<?>[] {
                                                                 monitor, owner, String.class
+                                                            })
+                                                    || Arrays.equals(
+                                                            m.getParameterTypes(),
+                                                            new Class<?>[] {
+                                                                monitor,
+                                                                owner,
+                                                                String.class,
+                                                                boolean.class
                                                             })),
                             "cover update");
-            return new CoverUpdate(method, method.getParameterCount() == 3);
+            return new CoverUpdate(method, method.getParameterCount() >= 3);
+        }
+
+        boolean hasTierChange() {
+            return method.getParameterCount() == 4;
         }
 
         void publish(Object monitor, Object image, String sourceId) throws Exception {
-            if (tagged) {
+            if (hasTierChange()) {
+                // 新图及撤回均不能复用宿主上一张封面的 artworkKey。
+                method.invoke(null, monitor, image, sourceId, false);
+            } else if (tagged) {
                 method.invoke(null, monitor, image, sourceId);
             } else {
                 method.invoke(null, monitor, image);
@@ -60,6 +119,7 @@ final class NativePresentation {
     static final class LyricsLoad {
         private final Field loader, lock, item, job, apply, content;
         private final Method completed, invoke;
+        private final Constructor<?> wrapContent;
 
         static LyricsLoad resolve(HostReflection reflection, Class<?> service) throws Exception {
             Class<?> content;
@@ -73,29 +133,45 @@ final class NativePresentation {
 
         private LyricsLoad(HostReflection reflection, Class<?> service, Class<?> contentType)
                 throws Exception {
-            if (!reflection
-                    .constructorParameterNames(contentType, 2)
-                    .equals(List.of("sourceId", "document"))) {
-                throw new ReflectiveOperationException("Unsupported lyrics content identity");
-            }
             Class<?> type = reflection.type("com.xuncorp.voxzen.service.PlaybackLyricsLoader");
             Class<?> jobType = reflection.type("kotlinx.coroutines.Job");
-            Class<?> function = reflection.type("kotlin.jvm.functions.Function2");
+            Class<?> document = reflection.type("com.xuncorp.spc.lyrics.LyricsDocument");
+            Class<?> unit = reflection.type("kotlin.Unit");
             Class<?> state = reflection.type("kotlinx.coroutines.flow.StateFlow");
             loader = instanceField(service, type);
             lock = instanceField(type, Object.class);
             job = instanceField(type, jobType);
             item = instanceField(type, reflection.type("com.xuncorp.pisces.PiscesMediaItem"));
-            apply =
-                    genericField(
-                            type,
-                            function,
-                            String.class,
-                            reflection.type("com.xuncorp.spc.lyrics.LyricsDocument"),
-                            reflection.type("kotlin.Unit"));
+            if (reflection.classFile(contentType).metadataStrings().contains("source")) {
+                if (!reflection
+                        .constructorParameterNames(contentType, 4)
+                        .equals(List.of("sourceId", "document", "source", "path"))) {
+                    throw new ReflectiveOperationException("Unsupported lyrics content identity");
+                }
+                wrapContent =
+                        contentType.getConstructor(
+                                String.class,
+                                document,
+                                reflection.type("com.xuncorp.voxzen.lyrics.LyricsResult"),
+                                String.class,
+                                int.class,
+                                reflection.type("kotlin.jvm.internal.DefaultConstructorMarker"));
+                Class<?> function = reflection.type("kotlin.jvm.functions.Function1");
+                apply = genericField(type, function, contentType, unit);
+                invoke = function.getMethod("invoke", Object.class);
+            } else {
+                if (!reflection
+                        .constructorParameterNames(contentType, 2)
+                        .equals(List.of("sourceId", "document"))) {
+                    throw new ReflectiveOperationException("Unsupported lyrics content identity");
+                }
+                wrapContent = null;
+                Class<?> function = reflection.type("kotlin.jvm.functions.Function2");
+                apply = genericField(type, function, String.class, document, unit);
+                invoke = function.getMethod("invoke", Object.class, Object.class);
+            }
             content = genericField(service, state, contentType);
             completed = jobType.getMethod("isCompleted");
-            invoke = function.getMethod("invoke", Object.class, Object.class);
         }
 
         private static Field instanceField(Class<?> owner, Class<?> type)
@@ -137,7 +213,15 @@ final class NativePresentation {
         }
 
         void publish(Object service, String sourceId, Object document) throws Exception {
-            invoke.invoke(apply.get(loader.get(service)), sourceId, document);
+            Object callback = apply.get(loader.get(service));
+            if (wrapContent == null) {
+                invoke.invoke(callback, sourceId, document);
+            } else {
+                // 采用宿主默认来源和空路径，不将带有会话标识的回环地址写进歌词信息。
+                Object value =
+                        wrapContent.newInstance(sourceId, document, null, null, 0b1100, null);
+                invoke.invoke(callback, value);
+            }
         }
     }
 
@@ -240,6 +324,8 @@ final class NativePresentation {
         final Constructor<?> wrapBitmap;
         final Method decode, asBitmap;
         final Field decoder;
+        final Field imageOwner, imageLock, decodeSource;
+        final CoverLock coverLock;
 
         Bindings(HostReflection reflection, Class<?> service) throws Exception {
             owner = reflection.type("com.xuncorp.voxzen.image.RefCountedImageBitmap");
@@ -257,12 +343,36 @@ final class NativePresentation {
             if (cover.tagged()) {
                 Class<?> content =
                         reflection.type("com.xuncorp.voxzen.service.PlaybackCoverContent");
-                content.getConstructor(String.class, owner);
-                if (!reflection
-                        .constructorParameterNames(content, 2)
-                        .equals(List.of("sourceId", "bitmap"))) {
+                List<String> names;
+                if (cover.hasTierChange()) {
+                    content.getConstructor(String.class, owner, Object.class);
+                    names = List.of("sourceId", "bitmap", "artworkKey");
+                } else {
+                    content.getConstructor(String.class, owner);
+                    names = List.of("sourceId", "bitmap");
+                }
+                if (!reflection.constructorParameterNames(content, names.size()).equals(names)) {
                     throw new ReflectiveOperationException("Unsupported cover content identity");
                 }
+            }
+            imageOwner =
+                    HostReflection.uniqueField(
+                            service,
+                            f -> !Modifier.isStatic(f.getModifiers()) && f.getType() == owner,
+                            "cover owner");
+            if (cover.hasTierChange()) {
+                Class<?> mutex = reflection.type("kotlinx.coroutines.sync.Mutex");
+                imageLock = serviceField(reflection, service, "imageDecodeMutex", mutex);
+                decodeSource =
+                        serviceField(reflection, service, "imageBitmapSourceId", String.class);
+                coverLock =
+                        new CoverLock(
+                                mutex.getMethod("tryLock", Object.class),
+                                mutex.getMethod("unlock", Object.class));
+            } else {
+                imageLock = serviceField(reflection, service, "imageBitmapOwnerLock", Object.class);
+                decodeSource = null;
+                coverLock = new CoverLock(null, null);
             }
             lyrics = new LyricsBindings(reflection, service, load != null);
             wrapBitmap = owner.getConstructor(reflection.type("org.jetbrains.skia.Bitmap"));
@@ -277,6 +387,21 @@ final class NativePresentation {
                             .getMethod(
                                     "asSkiaBitmap",
                                     reflection.type("androidx.compose.ui.graphics.ImageBitmap"));
+        }
+
+        private static Field serviceField(
+                HostReflection reflection, Class<?> service, String name, Class<?> type)
+                throws Exception {
+            if (!reflection.classFile(service).metadataStrings().contains(name)) {
+                throw new ReflectiveOperationException("Missing cover metadata: " + name);
+            }
+            return HostReflection.uniqueField(
+                    service,
+                    f ->
+                            !Modifier.isStatic(f.getModifiers())
+                                    && f.getName().equals(name)
+                                    && f.getType() == type,
+                    "cover field " + name);
         }
     }
 
@@ -324,8 +449,9 @@ final class NativePresentation {
                         ? monitorType.getMethod("getLyricsDocument").invoke(monitor)
                         : lyricsLoad.content.get(service);
         stateValue = type("kotlinx.coroutines.flow.StateFlow").getMethod("getValue");
-        imageOwner = field("imageBitmapOwner");
-        lock = field("imageBitmapOwnerLock").get(service);
+        imageOwner = bindings.imageOwner;
+        coverSource = new CoverSource(bindings.decodeSource);
+        lock = bindings.imageLock.get(service);
     }
 
     private Class<?> type(String name) throws Exception {
@@ -364,17 +490,30 @@ final class NativePresentation {
     boolean publish(Prepared prepared, String sourceId, Current current) throws Exception {
         try {
             if (prepared.coverOnly && prepared.owner == null) return true;
-            synchronized (lock) {
-                if (!current.check()) return false;
-                Object previous = imageOwner.get(service);
-                imageOwner.set(service, prepared.owner);
-                ours = prepared.owner;
-                prepared.owner = null;
-                sourceChanged.invoke(cache, ours);
-                ourSourceId = sourceId;
-                updateImage.publish(monitor, ours, sourceId);
-                if (previous != null && previous != ours) ((AutoCloseable) previous).close();
-            }
+            boolean published =
+                    bindings.coverLock.run(
+                            lock,
+                            () -> {
+                                if (!current.check()) return false;
+                                Object previous = imageOwner.get(service);
+                                boolean replacingOurs = previous != null && previous == ours;
+                                if (prepared.owner != null) {
+                                    if (!coverSource.pause(service, sourceId, replacingOurs))
+                                        return false;
+                                } else if (replacingOurs) {
+                                    coverSource.restore(service);
+                                }
+                                imageOwner.set(service, prepared.owner);
+                                ours = prepared.owner;
+                                prepared.owner = null;
+                                sourceChanged.invoke(cache, ours);
+                                ourSourceId = sourceId;
+                                updateImage.publish(monitor, ours, sourceId);
+                                if (previous != null && previous != ours)
+                                    ((AutoCloseable) previous).close();
+                                return true;
+                            });
+            if (!published) return false;
             if (prepared.coverOnly) return true;
             synchronized (lyricsLock) {
                 if (!current.check()) return false;
@@ -406,21 +545,30 @@ final class NativePresentation {
         lyrics.refresh.invoke(null, emitter);
     }
 
-    void clearOwned() throws Exception {
-        synchronized (lock) {
-            if (ours != null && imageOwner.get(service) == ours) {
-                imageOwner.set(service, null);
-                sourceChanged.invoke(cache, new Object[] {null});
-                updateImage.publish(monitor, null, ourSourceId);
-                ((AutoCloseable) ours).close();
-            }
-            ours = null;
+    private boolean clearCover() throws Exception {
+        if (ours != null && imageOwner.get(service) == ours) {
+            coverSource.restore(service);
+            imageOwner.set(service, null);
+            sourceChanged.invoke(cache, new Object[] {null});
+            updateImage.publish(monitor, null, ourSourceId);
+            ((AutoCloseable) ours).close();
         }
+        ours = null;
+        return true;
+    }
+
+    void clearOwned() throws Exception {
         synchronized (lyricsLock) {
             if (ourDocument != null && stateValue.invoke(lyricsState) == ourDocument) {
                 applyLyrics(null, lyrics.empty.invoke(null));
             }
             ourDocument = null;
+        }
+        if (ours != null && !bindings.coverLock.run(lock, this::clearCover)) {
+            // 仅卸载时锁冲突需要挂起等待；纯 Java 接入层不直接依赖 Kotlin 协程。
+            Class.forName(NativePresentation.class.getPackageName() + ".NativeCoverCleanup")
+                    .getMethod("schedule", bindings.imageLock.getType(), Current.class)
+                    .invoke(null, lock, (Current) this::clearCover);
         }
     }
 }

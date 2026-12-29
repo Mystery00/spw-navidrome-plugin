@@ -143,6 +143,8 @@ tasks.register<JavaExec>("hostUiAbiTest") {
         classpath += files(it)
         args(it)
         systemProperty("skiko.library.path", file(it).parent)
+        // SPW 1.21 的标签解析器需要宿主运行时自带的 Nebula。
+        systemProperty("java.library.path", file(it).parentFile.parentFile.resolve("runtime/bin"))
     }
     enableAssertions = true
     jvmArgs("--enable-native-access=ALL-UNNAMED")
