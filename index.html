@@ -4,8 +4,8 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#092430">
-    <meta name="description" content="在 Salt Player for Windows 里连接 Navidrome，播放自己的音乐和歌单。含插件 0.1.2 的视频与图文步骤，介绍按原顺序创建 SPW 原生歌单的方法。">
-    <title>SPW Navidrome 0.1.2 使用指南 · 连接曲库与创建原生歌单</title>
+    <meta name="description" content="在 Salt Player for Windows 里连接 Navidrome，播放自己的音乐和歌单。含插件 0.1.3 图文步骤和视频演示，介绍按原顺序创建 SPW 原生歌单的方法。">
+    <title>SPW Navidrome 0.1.3 使用指南 · 连接曲库与创建原生歌单</title>
     <link rel="stylesheet" href="guide.css">
 </head>
 <body id="top">
@@ -25,7 +25,7 @@
         </nav>
         <div class="wrap hero" id="video">
             <div>
-                <p class="eyebrow">SPW NAVIDROME　/　0.1.2 使用指南</p>
+                <p class="eyebrow">SPW NAVIDROME　/　0.1.3 使用指南</p>
                 <h1>在 SPW 里听<br><span>Navidrome 歌单</span></h1>
                 <p>连接自己的音乐库，双击曲目直接播放。点击「创建歌单」，还能按原顺序把整张歌单放进 SPW。</p>
                 <a class="cta" href="https://steamcommunity.com/sharedfiles/filedetails/?id=3826194199">前往 Steam 创意工坊 <span aria-hidden="true">↗</span></a>
@@ -36,7 +36,7 @@
                     <a href="spw-navidrome-0.1.2.mp4">下载 MP4 视频</a>
                 </video>
                 <figcaption>
-                    <span>01:21 · 中文画面字幕 · 无声演示</span>
+                    <span>01:21 · 0.1.2 录制 · 操作步骤相同</span>
                     <a href="spw-navidrome-0.1.2.mp4" download>下载 MP4 ↓</a>
                 </figcaption>
             </figure>
@@ -105,7 +105,7 @@
             </section>
             <section id="create">
                 <h2><span>04</span>创建 SPW 原生歌单</h2>
-                <p class="note"><strong>这一步可选。</strong>使用 SPW Navidrome 0.1.2 和 SPW 1.20.0。创建后，可以从 SPW 原生歌单进入，直接双击曲目播放。</p>
+                <p class="note"><strong>这一步可选。</strong>适用于 SPW 1.21.0 和 1.20.0。创建后，可以从 SPW 原生歌单进入，直接双击曲目播放。</p>
                 <ol>
                     <li>在 <strong>Navidrome → 歌单</strong> 中打开目标歌单。如果刚在服务器上调过顺序，先点<strong>刷新</strong>。</li>
                     <li>点击<strong>创建歌单</strong>，留在当前页等待完成。插件会自动生成或复用占位文件，按当前歌单的曲目顺序导入，无需先点「导出占位」或「复制路径」。</li>
@@ -133,6 +133,10 @@
                 <details>
                     <summary>服务器连接失败，应该先查什么？</summary>
                     <p>在同一台电脑的浏览器中确认服务可访问。核对根地址、端口、反向代理子路径和账号，去掉末尾的 <code>/rest</code>。HTTPS 证书需要有效。换了 Windows 用户后，请重新输入密码。</p>
+                </details>
+                <details>
+                    <summary>升级 SPW 后连续跳曲，或提示音频拦截器不可用</summary>
+                    <p>先暂停播放。SPW 1.21.0 需要插件 0.1.3 或适配该宿主的更新版本。等 Steam 下载完成后，正常退出并重开 SPW，在「模组管理」核对版本。只启用一份插件，等原账号连接成功后再播放。原占位文件和索引保留时，无需重建歌单。</p>
                 </details>
                 <details>
                     <summary>双击没有反应，或者歌单能打开却没有声音</summary>
